@@ -5,6 +5,7 @@ are replaced. Tensor/audio codecs, multipart bodies and aiohttp are real; no
 running ComfyUI service, GPU, provider or external network access is required.
 """
 import asyncio
+import time
 import threading
 from contextlib import asynccontextmanager
 import importlib
@@ -650,3 +651,50 @@ def test_list_audio_inputs_are_resampled_to_the_first_item(transport):
     merged = node._normalize_audio_input([_tone(48000), _tone(24000)])
     assert merged["sample_rate"] == 48000
     assert merged["waveform"].shape[-1] == 96000
+
+
+def test_timeout_probes_of_missing_workers_run_concurrently(transport, monkeypatch):
+    collector = transport.collector
+    workers = [{"id": f"w{i}"} for i in range(4)]
+    monkeypatch.setattr(collector, "load_config", lambda: {"workers": workers})
+    monkeypatch.setattr(collector, "build_worker_url", lambda worker: f"http://{worker['id']}")
+    monkeypatch.setattr(collector, "get_worker_timeout_seconds", lambda: 0.1)
+    probed = []
+
+    async def slow_probe(url, timeout=2.0):
+        probed.append(url)
+        await asyncio.sleep(0.3)  # a down worker costs its whole timeout
+        return None
+
+    monkeypatch.setattr(collector, "probe_worker", slow_probe)
+    transport.server.distributed_jobs_lock = asyncio.Lock()
+    transport.server.distributed_pending_jobs = {}
+
+    async def scenario():
+        node = collector.DistributedCollectorNode()
+        started = time.monotonic()
+        await node._collect_on_master(
+            torch.zeros(1, 4, 4, 3), None, "job-probe", json.dumps([w["id"] for w in workers]), False, "legacy_png")
+        return time.monotonic() - started
+
+    elapsed = asyncio.run(scenario())
+    assert sorted(probed) == [f"http://w{i}" for i in range(4)]
+    # One after another this would take over 1.2 s of probing alone.
+    assert elapsed < 0.9, elapsed
+
+
+def test_busy_worker_probe_extends_the_wait_and_unknown_workers_do_not(transport, monkeypatch):
+    collector = transport.collector
+    monkeypatch.setattr(collector, "build_worker_url", lambda worker: f"http://{worker['id']}")
+
+    async def probe(url, timeout=2.0):
+        return {"exec_info": {"queue_remaining": 2}} if url.endswith("busy") else None
+
+    monkeypatch.setattr(collector, "probe_worker", probe)
+    has_work = collector.DistributedCollectorNode._worker_has_queued_work
+    config = [{"id": "busy"}, {"id": "down"}]
+
+    async def scenario():
+        return [await has_work("busy", config), await has_work("down", config), await has_work("gone", config)]
+
+    assert asyncio.run(scenario()) == [True, False, False]

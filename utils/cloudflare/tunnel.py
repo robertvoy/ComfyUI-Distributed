@@ -144,7 +144,7 @@ class CloudflareTunnelManager:
             if self.pid:
                 debug_log(f"Stopping stale cloudflared pid {self.pid} before starting a new one")
                 # Already holding the lock: use the lock-free variant (the lock is not reentrant).
-                self._stop_locked()
+                await asyncio.to_thread(self._stop_locked)
 
             binary = await asyncio.to_thread(ensure_binary)
             self.binary_path = binary
@@ -222,7 +222,7 @@ class CloudflareTunnelManager:
 
             if failure:
                 # Terminate the cloudflared this start spawned, but keep the error visible.
-                self._stop_locked()
+                await asyncio.to_thread(self._stop_locked)
                 self.last_error = failure
                 raise RuntimeError(failure)
 
@@ -250,7 +250,9 @@ class CloudflareTunnelManager:
     async def stop_tunnel(self):
         self._refuse_in_worker()
         async with self._lock:
-            return self._stop_locked()
+            # Waiting for cloudflared to exit can take seconds (terminate, then
+            # kill after a timeout); do it off the server's event loop.
+            return await asyncio.to_thread(self._stop_locked)
 
     def _stop_locked(self):
         """Stop the tunnel; the caller must hold ``self._lock`` (or own the manager exclusively)."""

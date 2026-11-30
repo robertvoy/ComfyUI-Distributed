@@ -886,6 +886,32 @@ class DistributedCollectorNode:
             return None, None
         return lb_queue, lb_queue.lookup_job(multi_job_id)
 
+    @staticmethod
+    async def _worker_has_queued_work(wid, cfg_workers):
+        """True when the worker answers its /prompt probe with work still queued or running."""
+        wrec = next((w for w in cfg_workers if str(w.get('id')) == str(wid)), None)
+        if not wrec:
+            debug_log(f"Collector probe: worker {wid} not found in config")
+            return False
+        try:
+            payload = await probe_worker(build_worker_url(wrec), timeout=2.0)
+            queue_remaining = None
+            if payload is not None:
+                queue_remaining = int(payload.get('exec_info', {}).get('queue_remaining', 0))
+            debug_log(
+                "Collector probe: worker "
+                f"{wid} online={payload is not None} queue_remaining={queue_remaining}"
+            )
+            if payload is not None and queue_remaining and queue_remaining > 0:
+                log(
+                    f"Master - Probe grace: worker {wid} appears busy "
+                    f"(queue_remaining={queue_remaining}). Continuing to wait."
+                )
+                return True
+        except Exception as e:
+            debug_log(f"Collector probe failed for worker {wid}: {e}")
+        return False
+
     async def _collect_on_master(self, images, audio, multi_job_id, enabled_worker_ids, delegate_only,
                                  transfer_format):
         """Master mode: collect images and audio from the expected workers."""
@@ -1086,36 +1112,16 @@ class DistributedCollectorNode:
                             f"(elapsed={elapsed:.1f}s)"
                         )
 
-                    # Probe only regular worker /prompt endpoints.
+                    # Probe only regular worker /prompt endpoints, all at once: each
+                    # probe can take its full timeout when the worker is down.
                     any_busy = False
                     if missing_regular:
                         try:
-                            cfg = load_config()
-                            cfg_workers = cfg.get('workers', [])
-                            for wid in sorted(missing_regular):
-                                wrec = next((w for w in cfg_workers if str(w.get('id')) == str(wid)), None)
-                                if not wrec:
-                                    debug_log(f"Collector probe: worker {wid} not found in config")
-                                    continue
-                                worker_url = build_worker_url(wrec)
-                                try:
-                                    payload = await probe_worker(worker_url, timeout=2.0)
-                                    queue_remaining = None
-                                    if payload is not None:
-                                        queue_remaining = int(payload.get('exec_info', {}).get('queue_remaining', 0))
-                                    debug_log(
-                                        "Collector probe: worker "
-                                        f"{wid} online={payload is not None} queue_remaining={queue_remaining}"
-                                    )
-                                    if payload is not None and queue_remaining and queue_remaining > 0:
-                                        any_busy = True
-                                        log(
-                                            f"Master - Probe grace: worker {wid} appears busy "
-                                            f"(queue_remaining={queue_remaining}). Continuing to wait."
-                                        )
-                                        break
-                                except Exception as e:
-                                    debug_log(f"Collector probe failed for worker {wid}: {e}")
+                            cfg_workers = load_config().get('workers', [])
+                            busy_flags = await asyncio.gather(
+                                *[self._worker_has_queued_work(wid, cfg_workers) for wid in sorted(missing_regular)]
+                            )
+                            any_busy = any(busy_flags)
                         except Exception as e:
                             debug_log(f"Collector probe setup error: {e}")
 
