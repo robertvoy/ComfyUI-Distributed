@@ -370,3 +370,64 @@ class FetchWorkerHasNodeTests(unittest.TestCase):
 
     def test_connection_error_counts_as_missing(self):
         self.assertFalse(self._probe(_FakeSession(error=OSError("unreachable"))))
+
+
+# ---------------------------------------------------------------------------
+# sync_worker_media: steady state, hash cache, upload timeout
+
+class MediaSyncSpeedTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory(prefix="media-sync-speed-")
+        self.root = Path(self.tmp.name)
+        self.video = self.root / "clip.mp4"
+        self.video.write_bytes(b"v" * 4096)
+        self.folder_paths = types.SimpleNamespace(
+            get_annotated_filepath=lambda name: str(self.root / name))
+        from unittest import mock
+        self.modules_patch = mock.patch.dict(sys.modules, {"folder_paths": self.folder_paths})
+        self.modules_patch.start()
+        ms._hash_cache.clear()
+
+    async def asyncTearDown(self):
+        self.modules_patch.stop()
+        self.tmp.cleanup()
+
+    async def test_worker_with_matching_file_is_skipped_without_reading_it(self):
+        from unittest.mock import AsyncMock, patch
+        prompt = {"1": {"inputs": {"video": "clip.mp4"}}}
+        upload = AsyncMock()
+        with patch.object(ms, "_worker_has_media", AsyncMock(return_value=True)) as has_media, \
+             patch.object(ms, "_read_file_bytes_sync") as read_bytes, \
+             patch.object(ms, "_upload_media_to_worker", upload):
+            await ms.sync_worker_media({"id": "w1"}, prompt)
+        has_media.assert_awaited_once()
+        self.assertEqual(has_media.await_args.args[1:3], ("clip.mp4", ms._md5_file_cached(str(self.video))))
+        read_bytes.assert_not_called()
+        upload.assert_not_awaited()
+        self.assertEqual(prompt["1"]["inputs"]["video"], "clip.mp4")
+
+    async def test_missing_file_is_read_and_uploaded_once_without_a_second_check(self):
+        from unittest.mock import AsyncMock, patch
+        prompt = {"1": {"inputs": {"video": "clip.mp4"}}}
+        upload = AsyncMock(return_value=(True, "uploaded/clip.mp4"))
+        with patch.object(ms, "_worker_has_media", AsyncMock(return_value=False)), \
+             patch.object(ms, "_upload_media_to_worker", upload):
+            await ms.sync_worker_media({"id": "w1"}, prompt)
+        upload.assert_awaited_once()
+        self.assertEqual(upload.await_args.args[2], b"v" * 4096)
+        self.assertTrue(upload.await_args.kwargs["checked"])
+        self.assertEqual(prompt["1"]["inputs"]["video"], "uploaded/clip.mp4")
+
+    def test_hash_is_cached_until_size_or_mtime_changes(self):
+        import os
+        path = str(self.video)
+        first = ms._md5_file_cached(path)
+        stat = os.stat(path)
+        # Same size and mtime: served from cache (proves no re-read).
+        self.video.write_bytes(b"w" * 4096)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(ms._md5_file_cached(path), first)
+        # A real modification (new mtime) is re-hashed.
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+        self.assertNotEqual(ms._md5_file_cached(path), first)

@@ -118,18 +118,40 @@ def _rewrite_prompt_media_inputs(prompt_obj, worker_media_paths):
                 inputs[key] = worker_path
 
 
-def _load_media_file_sync(filename):
-    """Load local media bytes and hash for worker upload sync."""
+_HASH_CHUNK_BYTES = 1024 * 1024
+_HASH_CACHE_LIMIT = 512
+# full_path -> ((size, mtime_ns), md5). Media is re-synced to every remote
+# worker on every run; without this each sync re-read and re-hashed the file.
+_hash_cache = {}
+
+
+def _md5_file_cached(full_path):
+    """md5 of a file, recomputed only when its size or mtime changes."""
+    stat = os.stat(full_path)
+    key = (stat.st_size, stat.st_mtime_ns)
+    cached = _hash_cache.get(full_path)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    digest = hashlib.md5()
+    with open(full_path, "rb") as f:
+        for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    if len(_hash_cache) >= _HASH_CACHE_LIMIT:
+        _hash_cache.pop(next(iter(_hash_cache)), None)
+    _hash_cache[full_path] = (key, value)
+    return value
+
+
+def _media_file_info_sync(filename):
+    """Resolve a media reference to (full_path, md5, mime type) without reading it into memory."""
     import folder_paths
 
     full_path = folder_paths.get_annotated_filepath(filename)
     if not os.path.exists(full_path):
         raise FileNotFoundError(filename)
 
-    with open(full_path, "rb") as f:
-        file_bytes = f.read()
-
-    file_hash = hashlib.md5(file_bytes).hexdigest()
+    file_hash = _md5_file_cached(full_path)
     mime_type = mimetypes.guess_type(full_path)[0]
     if not mime_type:
         ext = os.path.splitext(full_path)[1].lower()
@@ -137,7 +159,19 @@ def _load_media_file_sync(filename):
             mime_type = "video/mp4"
         else:
             mime_type = "image/png"
-    return file_bytes, file_hash, mime_type
+    return full_path, file_hash, mime_type
+
+
+def _read_file_bytes_sync(full_path):
+    with open(full_path, "rb") as f:
+        return f.read()
+
+
+def _load_media_file_sync(filename):
+    """Load local media bytes and hash for worker upload sync."""
+    full_path, file_hash, mime_type = _media_file_info_sync(filename)
+    return _read_file_bytes_sync(full_path), file_hash, mime_type
+
 
 
 async def fetch_worker_path_separator(worker, trace_execution_id=None):
@@ -183,9 +217,8 @@ async def fetch_worker_has_node(worker, node_class, trace_execution_id=None):
         return False
 
 
-async def _upload_media_to_worker(worker, filename, file_bytes, file_hash, mime_type, trace_execution_id=None):
-    """Upload one media file to worker iff missing or hash-mismatched."""
-    session = await get_client_session()
+def _worker_media_target(filename, file_hash):
+    """Worker-side input path a master media reference is checked/uploaded under."""
     normalized = filename.replace("\\", "/")
     annotation = re.search(r"\s*\[(output|temp)\]$", normalized)
     if annotation:
@@ -193,23 +226,41 @@ async def _upload_media_to_worker(worker, filename, file_bytes, file_hash, mime_
         # or overwrite a different reference with the same basename.
         basename = normalized[:annotation.start()].rstrip().rsplit("/", 1)[-1]
         normalized = f"distributed-media/{annotation.group(1)}/{file_hash}/{basename}"
+    return normalized
 
+
+async def _worker_has_media(worker, normalized, file_hash, trace_execution_id=None):
+    """True when the worker already holds ``normalized`` with this hash; any failure means unknown."""
     check_url = build_worker_url(worker, "/distributed/check_file")
     try:
+        session = await get_client_session()
         async with session.post(
             check_url,
             json={"filename": normalized, "hash": file_hash},
-            timeout=aiohttp.ClientTimeout(total=6),
+            # The worker hashes its copy; a large video needs more than a few seconds.
+            timeout=aiohttp.ClientTimeout(total=60),
         ) as resp:
             if resp.status == 200:
                 payload = await resp.json()
-                if payload.get("exists") and payload.get("hash_matches"):
-                    return False, normalized
+                return bool(payload.get("exists") and payload.get("hash_matches"))
     except Exception as exc:
         if trace_execution_id:
             trace_debug(trace_execution_id, f"Media check failed for '{normalized}' on worker {worker.get('id')}: {exc}")
         else:
             debug_log(f"[Distributed] Media check failed for '{normalized}' on worker {worker.get('id')}: {exc}")
+    return False
+
+
+async def _upload_media_to_worker(worker, filename, file_bytes, file_hash, mime_type, trace_execution_id=None,
+                                  checked=False):
+    """Upload one media file to worker iff missing or hash-mismatched.
+
+    ``checked`` means the caller already asked the worker and it lacks the file.
+    """
+    session = await get_client_session()
+    normalized = _worker_media_target(filename, file_hash)
+    if not checked and await _worker_has_media(worker, normalized, file_hash, trace_execution_id):
+        return False, normalized
 
     parts = normalized.split("/")
     clean_name = parts[-1]
@@ -255,8 +306,8 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None):
     worker_media_paths = {}
     for filename in media_refs:
         try:
-            file_bytes, file_hash, mime_type = await loop.run_in_executor(
-                None, _load_media_file_sync, filename
+            full_path, file_hash, mime_type = await loop.run_in_executor(
+                None, _media_file_info_sync, filename
             )
         except FileNotFoundError:
             missing += 1
@@ -273,6 +324,14 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None):
             continue
 
         try:
+            # Steady state: the worker already has this exact file, so the
+            # master neither reads it into memory nor uploads it again.
+            normalized = _worker_media_target(filename, file_hash)
+            if await _worker_has_media(worker, normalized, file_hash, trace_execution_id):
+                worker_media_paths[filename] = normalized
+                skipped += 1
+                continue
+            file_bytes = await loop.run_in_executor(None, _read_file_bytes_sync, full_path)
             changed, worker_path = await _upload_media_to_worker(
                 worker,
                 filename,
@@ -280,7 +339,9 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None):
                 file_hash,
                 mime_type,
                 trace_execution_id=trace_execution_id,
+                checked=True,
             )
+            del file_bytes
             if worker_path:
                 worker_media_paths[filename] = worker_path
             if changed:

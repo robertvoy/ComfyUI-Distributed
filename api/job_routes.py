@@ -76,17 +76,12 @@ def _resolve_media_path(name):
 def _decode_image_sync(image_path):
     """Decode image/video file and compute hash in a threadpool worker."""
     import base64
-    import hashlib
 
     full_path = _resolve_media_path(image_path)
     if not os.path.exists(full_path):
         raise FileNotFoundError(image_path)
 
-    hash_md5 = hashlib.md5()
-    with open(full_path, 'rb') as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
-    file_hash = hash_md5.hexdigest()
+    file_hash = _md5_file_cached(full_path)
 
     video_extensions = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
     file_ext = os.path.splitext(full_path)[1].lower()
@@ -118,9 +113,38 @@ def _decode_image_sync(image_path):
     }
 
 
+_HASH_CHUNK_BYTES = 1024 * 1024
+_HASH_CACHE_LIMIT = 512
+_hash_cache = {}  # full_path -> ((size, mtime_ns), md5)
+
+
+def _md5_file_cached(full_path):
+    """md5 of a file, recomputed only when its size or mtime changes.
+
+    The master checks every referenced media file on every run; re-hashing a
+    large video each time (in 4 KiB reads) could outlast the check timeout
+    and force a needless re-upload.
+    """
+    import hashlib
+
+    stat = os.stat(full_path)
+    key = (stat.st_size, stat.st_mtime_ns)
+    cached = _hash_cache.get(full_path)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    digest = hashlib.md5()
+    with open(full_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    if len(_hash_cache) >= _HASH_CACHE_LIMIT:
+        _hash_cache.pop(next(iter(_hash_cache)), None)
+    _hash_cache[full_path] = (key, value)
+    return value
+
+
 def _check_file_sync(filename, expected_hash):
     """Check file presence and hash in a threadpool worker."""
-    import hashlib
 
     full_path = _resolve_media_path(filename)
     if not os.path.exists(full_path):
@@ -129,11 +153,7 @@ def _check_file_sync(filename, expected_hash):
             "exists": False,
         }
 
-    hash_md5 = hashlib.md5()
-    with open(full_path, 'rb') as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
-    file_hash = hash_md5.hexdigest()
+    file_hash = _md5_file_cached(full_path)
 
     return {
         "status": "success",
