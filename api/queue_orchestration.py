@@ -533,12 +533,18 @@ async def orchestrate_distributed_execution(
         )
         delegate_master = False
 
+    # A load-balanced run needs every worker's queue depth as well as its
+    # reachability. One HTTP probe gives both; websocket reachability, which
+    # only dispatch needs, is then checked for the chosen worker alone.
+    single_probe = load_balance_requested and not image_list_mode
+    depth_cache = {} if single_probe else None
     active_workers, selected_delegate_master = await select_active_workers(
         workers,
-        use_websocket,
+        use_websocket and not single_probe,
         False if image_list_mode else delegate_master,
         trace_execution_id=execution_trace_id,
         probe_concurrency=worker_probe_concurrency,
+        **({"depth_cache": depth_cache} if single_probe else {}),
     )
     if image_list_mode:
         from .orchestration.dispatch import preflight_image_list_workers
@@ -583,25 +589,60 @@ async def orchestrate_distributed_execution(
                 }
             )
 
-        selected_worker = None
-        can_wait = bool(candidate_workers) and _load_balance_can_wait(prompt_index, active_workers)
-        if can_wait:
-            from .orchestration.load_balance_queue import select_idle_worker
-            selected_worker, probed = await select_idle_worker(
-                candidate_workers,
-                trace_execution_id=execution_trace_id,
-                probe_concurrency=worker_probe_concurrency,
-            )
-            if selected_worker is None and probed:
-                # Everyone is busy: keep the run in the master queue and hand it
+        async def choose():
+            can_wait_now = bool(candidate_workers) and _load_balance_can_wait(prompt_index, active_workers)
+            if can_wait_now:
+                from .orchestration.load_balance_queue import select_idle_worker
+                chosen, probed = await select_idle_worker(
+                    candidate_workers,
+                    trace_execution_id=execution_trace_id,
+                    probe_concurrency=worker_probe_concurrency,
+                    known_depths=depth_cache,
+                )
+                # Everyone busy: keep the run in the master queue and hand it
                 # to whichever participant frees up first.
-                wait_for_free_participant = True
-        elif candidate_workers:
-            selected_worker = await select_least_busy_worker(
-                candidate_workers,
-                trace_execution_id=execution_trace_id,
-                probe_concurrency=worker_probe_concurrency,
-            )
+                return can_wait_now, chosen, chosen is None and bool(probed)
+            if candidate_workers:
+                chosen = await select_least_busy_worker(
+                    candidate_workers,
+                    trace_execution_id=execution_trace_id,
+                    probe_concurrency=worker_probe_concurrency,
+                    known_depths=depth_cache,
+                )
+                return can_wait_now, chosen, False
+            return can_wait_now, None, False
+
+        def drop_candidates(unreachable):
+            gone = {str(worker.get("id")) for worker in unreachable}
+            candidate_workers[:] = [w for w in candidate_workers if str(w.get("id")) not in gone]
+            active_workers[:] = [w for w in active_workers if str(w.get("id")) not in gone]
+
+        def needs_ws_check(worker):
+            return (single_probe and use_websocket and worker.get("type") != "serverless"
+                    and str(worker.get("id")) != "master")
+
+        can_wait, selected_worker, wait_for_free_participant = await choose()
+        if single_probe and use_websocket:
+            from .orchestration.dispatch import worker_ws_is_active
+            if selected_worker is not None and needs_ws_check(selected_worker):
+                # Only the chosen worker needs its websocket checked; if it
+                # cannot take the run, choose again among the others (their
+                # depths are cached, so this costs no further probes).
+                while selected_worker is not None and needs_ws_check(selected_worker):
+                    if await worker_ws_is_active(selected_worker):
+                        break
+                    trace_debug(execution_trace_id,
+                                f"Worker {selected_worker.get('id')} is not reachable over websocket; choosing another.")
+                    drop_candidates([selected_worker])
+                    can_wait, selected_worker, wait_for_free_participant = await choose()
+            if wait_for_free_participant:
+                # Waiting runs are dispatched later, so every direct candidate must be able to take one.
+                direct = [w for w in active_workers if needs_ws_check(w)]
+                reachable = await asyncio.gather(*[worker_ws_is_active(w) for w in direct])
+                unreachable = [w for w, ok in zip(direct, reachable) if not ok]
+                if unreachable:
+                    drop_candidates(unreachable)
+                    can_wait, selected_worker, wait_for_free_participant = await choose()
         if selected_worker is None and candidate_workers and not wait_for_free_participant:
             trace_debug(
                 execution_trace_id,

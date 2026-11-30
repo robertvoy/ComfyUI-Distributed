@@ -975,6 +975,15 @@ class LoadBalanceQueueTests(unittest.IsolatedAsyncioTestCase):
         worker, probed = await self.lb.select_idle_worker(self.workers)
         self.assertEqual(worker["id"], "w2")
 
+    async def test_select_idle_worker_uses_known_depths_instead_of_probing(self):
+        self.remaining = {"w1": 5, "w2": 5}  # what a fresh probe would say: everyone busy
+        worker, probed = await self.lb.select_idle_worker(self.workers, known_depths={"w1": 4, "w2": 0})
+        self.assertEqual(worker["id"], "w2")  # the measured depth wins; nothing was re-probed
+        self.assertEqual(probed, 2)
+        worker, probed = await self.lb.select_idle_worker(self.workers, known_depths={"w1": 4})
+        self.assertIsNone(worker)  # w2 is not cached, so it is probed (and is busy)
+        self.assertEqual(probed, 2)
+
     async def test_concurrent_cycles_never_double_book_a_worker(self):
         self._queue_run("p1")
         self._queue_run("p2")

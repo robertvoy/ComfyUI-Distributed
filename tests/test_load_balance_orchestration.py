@@ -242,6 +242,31 @@ class DeferredLoadBalanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(validated_id)
         self.assertIs(self.q.queue_prompt_payload.call_args.kwargs["prepared"], prepared)
 
+    async def test_load_balanced_websocket_run_probes_each_worker_once_and_checks_only_the_chosen_ws(self):
+        self.settings["websocket_orchestration"] = True
+        ws_check = AsyncMock(return_value=True)
+        sys.modules[PKG + ".api.orchestration.dispatch"].worker_ws_is_active = ws_check
+        self.select_idle_worker.return_value = (self.worker, 1)
+        await self._run()
+        select_args = self.q.select_active_workers.call_args
+        self.assertFalse(select_args.args[1])  # HTTP probe, not the websocket connect
+        self.assertEqual(select_args.kwargs["depth_cache"], {})
+        self.assertIs(self.select_idle_worker.call_args.kwargs["known_depths"], select_args.kwargs["depth_cache"])
+        ws_check.assert_awaited_once_with(self.worker)
+
+    async def test_unreachable_chosen_worker_is_dropped_and_another_is_chosen(self):
+        self.settings["websocket_orchestration"] = True
+        second = {"id": "w2", "name": "Two", "type": "local", "port": 8190, "enabled": True}
+        self.q.load_config = lambda: {"workers": [self.worker, second], "settings": self.settings}
+        ws_check = AsyncMock(side_effect=lambda worker: worker["id"] != "w1")
+        sys.modules[PKG + ".api.orchestration.dispatch"].worker_ws_is_active = ws_check
+        self.select_idle_worker.side_effect = lambda candidates, **kw: (
+            next(c for c in candidates if c["id"] != "master"), 2)
+        await self._run()
+        self.assertEqual([call.args[0]["id"] for call in ws_check.await_args_list], ["w1", "w2"])
+        dispatched = self.q.dispatch_worker_prompt.await_args_list
+        self.assertEqual([call.args[0]["id"] for call in dispatched], ["w2"])
+
     async def test_waiting_load_balanced_run_is_registered_under_the_validated_id(self):
         prompt_id, *_ = await self._run()
         self.assertEqual(self.q.prepare_prompt_payload.call_args.kwargs["prompt_id"], prompt_id)

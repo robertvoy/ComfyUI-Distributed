@@ -340,6 +340,43 @@ class DispatchSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws_probe.call_count, 2)
         self.assertEqual(http_probe.call_count, 0)
 
+    async def test_depth_cache_probe_replaces_the_websocket_probe_and_records_depth(self):
+        workers = [{"id": "w1", "name": "Worker 1"}, {"id": "w2", "name": "Worker 2"}, {"id": "w3", "name": "Worker 3"}]
+        depths = {"w1": 0, "w2": 3}  # w3 is unreachable
+
+        async def fake_probe(worker_url, timeout=3.0):
+            worker_id = worker_url.rsplit("/", 1)[-1]
+            return {"exec_info": {"queue_remaining": depths[worker_id]}} if worker_id in depths else None
+
+        cache = {}
+        with patch.object(dispatch, "build_worker_url", side_effect=lambda worker: f"http://host/{worker['id']}"), \
+             patch.object(dispatch, "probe_worker", side_effect=fake_probe) as http_probe, \
+             patch.object(dispatch, "worker_ws_is_active") as ws_probe:
+            active, _ = await dispatch.select_active_workers(
+                workers, use_websocket=True, delegate_master=False, probe_concurrency=4, depth_cache=cache)
+
+        self.assertEqual([w["id"] for w in active], ["w1", "w2"])
+        self.assertEqual(cache, {"w1": 0, "w2": 3})
+        self.assertEqual(http_probe.call_count, 3)
+        ws_probe.assert_not_called()
+
+    async def test_known_depths_are_not_probed_again(self):
+        workers = [{"id": "w1", "name": "Worker 1"}, {"id": "w2", "name": "Worker 2"}, {"id": "master", "name": "Master"}]
+        probed = []
+
+        async def fake_probe(worker_url, timeout=3.0):
+            probed.append(worker_url.rsplit("/", 1)[-1])
+            return {"exec_info": {"queue_remaining": 0}}
+
+        with patch.object(dispatch, "build_worker_url", side_effect=lambda worker: f"http://host/{worker['id']}"), \
+             patch.object(dispatch, "probe_worker", side_effect=fake_probe):
+            dispatch._least_busy_rr_index = 0
+            selected = await dispatch.select_least_busy_worker(
+                workers, known_depths={"w1": 4, "w2": 2})
+
+        self.assertEqual(probed, ["master"])  # only the participant without a known depth
+        self.assertEqual(selected["id"], "master")  # idle beats the busier known workers
+
     async def test_probe_concurrency_is_bounded(self):
         workers = [{"id": f"w{i}", "name": f"Worker {i}"} for i in range(6)]
         state = {"in_flight": 0, "max_in_flight": 0}
