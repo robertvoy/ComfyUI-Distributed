@@ -103,7 +103,58 @@ class TileOpsMixin:
         - Returns a batched tensor [B,H',W',C] and crop origin/size for blending
         """
         batch, h, w, _ = images.shape
+        x1, y1, x2, y2, target_w, target_h = self._batch_tile_crop_region(
+            w, h, x, y, tile_width, tile_height, padding, force_uniform_tiles
+        )
+        extracted_width = x2 - x1
+        extracted_height = y2 - y1
 
+        # Slice batch region
+        tiles = images[:, y1:y2, x1:x2, :]
+
+        # Resize each tile to target size
+        resized_tiles = []
+        for i in range(batch):
+            tile_pil = tensor_to_pil(tiles, i)
+            if tile_pil.size != (target_w, target_h):
+                tile_pil = tile_pil.resize((target_w, target_h), Image.LANCZOS)
+            resized_tiles.append(pil_to_tensor(tile_pil))
+        tile_batch = torch.cat(resized_tiles, dim=0)
+
+        if images.is_cuda:
+            tile_batch = tile_batch.cuda()
+
+        return tile_batch, x1, y1, extracted_width, extracted_height
+
+    def extract_batch_tile_from_images(self, images: List[Image.Image], x: int, y: int,
+                                       tile_width: int, tile_height: int, padding: int,
+                                       force_uniform_tiles: bool, to_cuda: bool = False
+                                       ) -> Tuple[torch.Tensor, int, int, int, int]:
+        """``extract_batch_tile_with_padding`` for a batch of PIL canvases.
+
+        Crops each canvas before converting, instead of converting the whole
+        canvas batch to a float tensor (and uploading it to the GPU) just to
+        slice one tile out of it. uint8 -> float32 -> uint8 is exact, so the
+        tiles are bit-identical to the tensor path.
+        """
+        w, h = images[0].size
+        x1, y1, x2, y2, target_w, target_h = self._batch_tile_crop_region(
+            w, h, x, y, tile_width, tile_height, padding, force_uniform_tiles
+        )
+        resized_tiles = []
+        for image in images:
+            tile_pil = image.crop((x1, y1, x2, y2))
+            if tile_pil.size != (target_w, target_h):
+                tile_pil = tile_pil.resize((target_w, target_h), Image.LANCZOS)
+            resized_tiles.append(pil_to_tensor(tile_pil))
+        tile_batch = torch.cat(resized_tiles, dim=0)
+        if to_cuda:
+            tile_batch = tile_batch.cuda()
+        return tile_batch, x1, y1, x2 - x1, y2 - y1
+
+    def _batch_tile_crop_region(self, w: int, h: int, x: int, y: int, tile_width: int, tile_height: int,
+                                padding: int, force_uniform_tiles: bool) -> Tuple[int, int, int, int, int, int]:
+        """Padded crop box (x1, y1, x2, y2) and processing size for one tile of a w x h canvas."""
         # Create mask and compute initial padded crop region (same for all images)
         mask = Image.new('L', (w, h), 0)
         draw = ImageDraw.Draw(mask)
@@ -134,25 +185,7 @@ class TileOpsMixin:
             target_h = max(8, math.ceil(crop_h / 8) * 8)
             (x1, y1, x2, y2), (target_w, target_h) = expand_crop((x1, y1, x2, y2), w, h, target_w, target_h)
 
-        extracted_width = x2 - x1
-        extracted_height = y2 - y1
-
-        # Slice batch region
-        tiles = images[:, y1:y2, x1:x2, :]
-
-        # Resize each tile to target size
-        resized_tiles = []
-        for i in range(batch):
-            tile_pil = tensor_to_pil(tiles, i)
-            if tile_pil.size != (target_w, target_h):
-                tile_pil = tile_pil.resize((target_w, target_h), Image.LANCZOS)
-            resized_tiles.append(pil_to_tensor(tile_pil))
-        tile_batch = torch.cat(resized_tiles, dim=0)
-
-        if images.is_cuda:
-            tile_batch = tile_batch.cuda()
-
-        return tile_batch, x1, y1, extracted_width, extracted_height
+        return x1, y1, x2, y2, target_w, target_h
 
     def process_tile(self, tile_tensor: torch.Tensor, model, positive, negative, vae,
                      seed: int, steps: int, cfg: float, sampler_name: str, 
