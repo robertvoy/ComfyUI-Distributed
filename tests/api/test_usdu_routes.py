@@ -242,6 +242,22 @@ class USDURoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.payload.get("batched_static"))
         self.assertEqual(job_data.assigned_to_workers["worker-a"], [4])
 
+    async def test_request_image_empty_queue_returns_without_holding_the_lock(self):
+        prompt_server = usdu_routes._prompt_server_holder["value"]
+        prompt_server.distributed_pending_tile_jobs["job-empty"] = usdu_routes._TileJobState("job-empty")
+
+        request = _FakeRequest(json_payload={"worker_id": "worker-a", "multi_job_id": "job-empty"})
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        response = await usdu_routes.request_image_endpoint(request)
+
+        self.assertEqual(response.status, 200)
+        self.assertIsNone(response.payload.get("tile_idx"))
+        # Tasks are only added under the lock this endpoint holds, so waiting on
+        # the queue could never succeed; it only blocked every other tile route.
+        self.assertLess(loop.time() - started, 0.05)
+        self.assertFalse(prompt_server.distributed_tile_jobs_lock.locked())
+
     async def test_submit_tiles_completion_signal_enqueues_last_marker(self):
         prompt_server = usdu_routes._prompt_server_holder["value"]
         job_data = usdu_routes._TileJobState("job-4")

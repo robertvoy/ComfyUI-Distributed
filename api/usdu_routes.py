@@ -192,7 +192,10 @@ async def request_image_endpoint(request):
                     return await handle_api_error(request, "Invalid job configuration", 400)
 
                 try:
-                    task_idx = await asyncio.wait_for(pending_queue.get(), timeout=0.1)
+                    # Never wait here: requeues need this same lock to put tasks,
+                    # so a timed wait only stalled heartbeats, tile submissions and
+                    # the master's own drain for 100 ms per empty poll.
+                    task_idx = pending_queue.get_nowait()
                     job_data.assigned_to_workers.setdefault(worker_id, []).append(task_idx)
                     job_data.worker_status[worker_id] = time.time()
                     remaining = pending_queue.qsize()
@@ -206,7 +209,7 @@ async def request_image_endpoint(request):
                         "estimated_remaining": remaining,
                         "batched_static": job_data.batched_static,
                     })
-                except asyncio.TimeoutError:
+                except asyncio.QueueEmpty:
                     if mode == 'dynamic':
                         return web.json_response({"image_idx": None})
                     return web.json_response({"tile_idx": None})
