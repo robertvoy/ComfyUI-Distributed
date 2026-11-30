@@ -577,3 +577,19 @@ def test_legacy_png_frames_arrive_in_order_with_out_of_range_values_saturated(tr
             assert threading.get_ident() not in encode_threads
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fmt", ["png", "jpeg"])
+def test_compressed_sender_keeps_alpha_only_for_formats_that_carry_it(transport, monkeypatch, fmt):
+    images = torch.rand(3, 8, 10, 4)
+
+    async def scenario():
+        async with endpoint(transport, monkeypatch) as ctx:
+            await send(ctx, images, fmt=fmt)
+            received = torch.cat([item["tensor"] for item in queued_items(ctx.queue)])
+            assert received.shape[-1] == (4 if fmt == "png" else 3)
+            if fmt == "png":
+                expected = (images.clamp(0, 1) * 255).to(torch.uint8).float() / 255
+                assert torch.equal(received, expected)
+
+    asyncio.run(scenario())

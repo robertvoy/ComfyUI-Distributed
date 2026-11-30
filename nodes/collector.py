@@ -359,7 +359,10 @@ class DistributedCollectorNode:
         url = f"{master_url}/distributed/job_complete"
         loop = asyncio.get_running_loop()
 
-        frames = await loop.run_in_executor(None, transfer_codec.tensor_batch_to_uint8, image_batch)
+        # png/webp carry alpha; jpeg and the video codecs are RGB-only.
+        frames = await loop.run_in_executor(
+            None, transfer_codec.tensor_batch_to_uint8, image_batch, fmt in transfer_codec.ALPHA_FORMATS
+        )
         raw_bytes = int(frames.nbytes)
         total = int(frames.shape[0])
         media_limit = max(1, TRANSFER_MAX_REQUEST_BYTES - self.TRANSFER_ENVELOPE_RESERVE_BYTES)
