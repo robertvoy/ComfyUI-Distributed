@@ -32,6 +32,57 @@ def _encode_all_chunks(frames, fmt, quality, max_chunk_bytes, max_frame_bytes):
     return list(transfer_codec.encode_chunks(frames, fmt, quality, max_chunk_bytes, max_frame_bytes))
 
 
+DEFAULT_AUDIO_SAMPLE_RATE = 44100
+
+
+def _resample_waveform(waveform, source_rate, target_rate):
+    """Resample [..., T] audio; torchaudio (shipped with ComfyUI) when available."""
+    if int(source_rate) == int(target_rate):
+        return waveform
+    try:
+        import torchaudio.functional as audio_functional
+        return audio_functional.resample(waveform, int(source_rate), int(target_rate))
+    except ImportError:
+        # Linear interpolation: lower quality, but never silently wrong timing.
+        shape = waveform.shape
+        flat = waveform.reshape(-1, 1, shape[-1]).float()
+        length = max(1, round(shape[-1] * int(target_rate) / int(source_rate)))
+        resampled = torch.nn.functional.interpolate(flat, size=length, mode="linear", align_corners=False)
+        return resampled.reshape(*shape[:-1], length).to(waveform.dtype)
+
+
+def merge_audio_pieces(pieces):
+    """Join ordered ``(waveform, sample_rate, source)`` pieces along time.
+
+    The first piece sets the sample rate. Pieces at another rate are
+    resampled to it, so the combined clip plays every part at the right speed
+    (concatenating raw samples labelled with one rate would pitch-shift and
+    retime the rest). A mono piece joins stereo ones by duplication. Anything
+    else that does not line up raises instead of returning silence.
+    """
+    if not pieces:
+        raise ValueError("No audio to merge")
+    target_rate = int(pieces[0][1])
+    channel_counts = {int(waveform.shape[-2]) for waveform, _, _ in pieces if waveform.ndim >= 2}
+    target_channels = max(channel_counts) if channel_counts else None
+    if len(channel_counts) > 1 and channel_counts != {1, 2}:
+        detail = ", ".join(f"{source}: {int(waveform.shape[-2])} channel(s)" for waveform, _, source in pieces)
+        raise ValueError(f"Cannot combine audio with different channel layouts ({detail})")
+    merged = []
+    for waveform, rate, source in pieces:
+        if waveform.ndim >= 2 and int(waveform.shape[-2]) != target_channels:
+            waveform = waveform.expand(*waveform.shape[:-2], target_channels, waveform.shape[-1])
+        if int(rate) != target_rate:
+            debug_log(f"Collector - Resampling audio from {source} {int(rate)} Hz -> {target_rate} Hz")
+            waveform = _resample_waveform(waveform, rate, target_rate)
+        merged.append(waveform)
+    try:
+        return torch.cat(merged, dim=-1), target_rate
+    except RuntimeError as exc:
+        shapes = ", ".join(f"{source}: {tuple(waveform.shape)}" for waveform, _, source in pieces)
+        raise ValueError(f"Cannot combine audio with mismatched batch shapes ({shapes}): {exc}") from exc
+
+
 def _encode_legacy_png_frame(image_batch, batch_idx):
     """One frame as base64 uncompressed PNG for the legacy JSON transfer (runs in an executor)."""
     img = tensor_to_pil(image_batch[batch_idx:batch_idx + 1], 0)
@@ -207,21 +258,19 @@ class DistributedCollectorNode:
         if len(audio_items) == 1:
             return audio_items[0]
 
-        waveforms = []
-        sample_rate = 44100
-        for item in audio_items:
+        pieces = []
+        for index, item in enumerate(audio_items):
             if not isinstance(item, dict):
                 raise TypeError("Collector expected AUDIO list items to be dictionaries")
             waveform = item.get("waveform")
             if waveform is None or waveform.numel() == 0:
                 continue
-            waveforms.append(waveform)
-            if sample_rate == 44100:
-                sample_rate = item.get("sample_rate", 44100)
+            pieces.append((waveform, item.get("sample_rate", DEFAULT_AUDIO_SAMPLE_RATE), f"AUDIO list item {index}"))
 
-        if not waveforms:
+        if not pieces:
             return None
-        return {"waveform": torch.cat(waveforms, dim=-1), "sample_rate": sample_rate}
+        waveform, sample_rate = merge_audio_pieces(pieces)
+        return {"waveform": waveform, "sample_rate": sample_rate}
 
     def run(self, images=None, load_balance=False, audio=None, multi_job_id="", is_worker=False, master_url="", enabled_worker_ids="[]", worker_batch_size=1, worker_id="", pass_through=False, delegate_only=False, transfer_format=transfer_codec.DEFAULT_TRANSFER_FORMAT, transfer_quality=transfer_codec.DEFAULT_TRANSFER_QUALITY):
         if images is not None:
@@ -588,54 +637,36 @@ class DistributedCollectorNode:
         Ordering: master first, then workers in `worker_order` (if provided),
         then any unexpected worker ids in sorted order.
         """
-        audio_pieces = []
-        sample_rate = 44100
+        pieces = []
 
-        # Add master audio first if present
-        if master_audio is not None:
-            waveform = master_audio.get("waveform")
+        def add(audio, source):
+            if audio is None:
+                return
+            waveform = audio.get("waveform")
             if waveform is not None and waveform.numel() > 0:
-                audio_pieces.append(waveform)
-                sample_rate = master_audio.get("sample_rate", 44100)
+                pieces.append((waveform, audio.get("sample_rate", DEFAULT_AUDIO_SAMPLE_RATE), source))
 
-        # Add worker audio in configured enabled-worker order first.
+        # Master audio first, then workers in configured enabled-worker order.
+        add(master_audio, "master")
         ordered_worker_ids = [str(worker_id) for worker_id in (worker_order or [])]
         seen = set()
         for worker_id_str in ordered_worker_ids:
             seen.add(worker_id_str)
-            w_audio = worker_audio.get(worker_id_str)
-            if w_audio is not None:
-                waveform = w_audio.get("waveform")
-                if waveform is not None and waveform.numel() > 0:
-                    audio_pieces.append(waveform)
-                    # Use first available sample rate
-                    if sample_rate == 44100:
-                        sample_rate = w_audio.get("sample_rate", 44100)
+            add(worker_audio.get(worker_id_str), f"worker {worker_id_str!r}")
 
-        # Append any audio from unexpected worker ids deterministically.
+        # Then any audio from unexpected worker ids, deterministically.
         for worker_id_str in sorted(worker_audio.keys()):
-            if worker_id_str in seen:
-                continue
-            w_audio = worker_audio[worker_id_str]
-            if w_audio is not None:
-                waveform = w_audio.get("waveform")
-                if waveform is not None and waveform.numel() > 0:
-                    audio_pieces.append(waveform)
-                    if sample_rate == 44100:
-                        sample_rate = w_audio.get("sample_rate", 44100)
+            if worker_id_str not in seen:
+                add(worker_audio[worker_id_str], f"worker {worker_id_str!r}")
 
-        if not audio_pieces:
+        if not pieces:
             return empty_audio
 
-        try:
-            # Concatenate along the samples dimension (dim=-1)
-            # Ensure all pieces have same batch and channel dimensions
-            combined_waveform = torch.cat(audio_pieces, dim=-1)
-            debug_log(f"Master - Combined audio: {len(audio_pieces)} pieces, final shape={combined_waveform.shape}")
-            return {"waveform": combined_waveform, "sample_rate": sample_rate}
-        except Exception as e:
-            log(f"[Distributed] Master - Audio combination failed, returning silence: {e}")
-            return empty_audio
+        # A failure to line the pieces up is an error, not silence: returning
+        # an empty clip would hide that the run's audio was dropped.
+        waveform, sample_rate = merge_audio_pieces(pieces)
+        debug_log(f"Master - Combined audio: {len(pieces)} pieces, final shape={waveform.shape}")
+        return {"waveform": waveform, "sample_rate": sample_rate}
 
     def _store_worker_result(self, worker_images: dict, item: dict) -> int:
         """Store one canonical queue item in worker_images in-place.

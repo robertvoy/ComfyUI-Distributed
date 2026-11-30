@@ -593,3 +593,60 @@ def test_compressed_sender_keeps_alpha_only_for_formats_that_carry_it(transport,
                 assert torch.equal(received, expected)
 
     asyncio.run(scenario())
+
+
+# --- audio merging -----------------------------------------------------------
+
+def _tone(rate, seconds=1.0, channels=2, batch=1, value=0.5):
+    return {"waveform": torch.full((batch, channels, int(rate * seconds)), value), "sample_rate": rate}
+
+
+def test_audio_at_another_rate_is_resampled_to_the_masters_rate(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(_tone(44100), {"w1": _tone(22050)}, empty, ["w1"])
+    assert combined["sample_rate"] == 44100
+    # 1 s at 44.1 kHz plus 1 s at 22.05 kHz must be 2 s at 44.1 kHz, not 1.5 s.
+    assert combined["waveform"].shape[-1] == 88200
+    assert torch.allclose(combined["waveform"][..., 44100:], torch.full((1, 2, 44100), 0.5), atol=1e-2)
+
+
+def test_a_workers_rate_no_longer_overrides_a_masters_44100(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(_tone(44100), {"w1": _tone(48000)}, empty, ["w1"])
+    assert combined["sample_rate"] == 44100
+    assert combined["waveform"].shape[-1] == 44100 + 44100
+
+
+def test_first_participant_sets_the_rate_when_the_master_has_no_audio(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(None, {"w1": _tone(16000), "w2": _tone(8000)}, empty, ["w1", "w2"])
+    assert combined["sample_rate"] == 16000
+    assert combined["waveform"].shape[-1] == 32000
+
+
+def test_mono_pieces_join_stereo_ones_by_duplication(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(_tone(44100, channels=2), {"w1": _tone(44100, channels=1)}, empty, ["w1"])
+    assert combined["waveform"].shape == (1, 2, 88200)
+
+
+@pytest.mark.parametrize("master,worker", [
+    (_tone(44100, channels=2), _tone(44100, channels=6)),   # incompatible channel layouts
+    (_tone(44100, batch=1), _tone(44100, batch=2)),         # mismatched batch dimension
+])
+def test_audio_that_cannot_line_up_raises_instead_of_returning_silence(transport, master, worker):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    with pytest.raises(ValueError, match="Cannot combine audio"):
+        node._combine_audio(master, {"w1": worker}, empty, ["w1"])
+
+
+def test_list_audio_inputs_are_resampled_to_the_first_item(transport):
+    node = transport.collector.DistributedCollectorNode()
+    merged = node._normalize_audio_input([_tone(48000), _tone(24000)])
+    assert merged["sample_rate"] == 48000
+    assert merged["waveform"].shape[-1] == 96000
