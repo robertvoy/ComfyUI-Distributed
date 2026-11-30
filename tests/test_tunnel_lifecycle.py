@@ -175,6 +175,43 @@ class TunnelStartStopTests(TunnelTestCase):
         self.assertGreaterEqual(ticks, 10)
         self.assertEqual(manager.status, "stopped")
 
+    async def test_stop_still_works_when_threads_cannot_be_started(self):
+        # At interpreter shutdown (the atexit cleanup path) to_thread raises
+        # "can't register atexit after shutdown"; the stop must still happen.
+        self._start_patches(self._fake_cloudflared(_URL_SCRIPT))
+        manager = tunnel_module.CloudflareTunnelManager()
+        await asyncio.wait_for(manager.start_tunnel(), timeout=15)
+        spawned = self.children[-1]
+        with patch.object(tunnel_module.asyncio, "to_thread",
+                          side_effect=RuntimeError("can't register atexit after shutdown")):
+            await asyncio.wait_for(manager.stop_tunnel(), timeout=10)
+        self.assertIsNotNone(spawned.poll())
+        self.assertEqual(manager.status, "stopped")
+
+    async def test_cancelled_stop_keeps_the_lock_until_the_thread_finishes(self):
+        self._start_patches(self._fake_cloudflared(_URL_SCRIPT))
+        manager = tunnel_module.CloudflareTunnelManager()
+        await asyncio.wait_for(manager.start_tunnel(), timeout=15)
+        spawned = self.children[-1]
+        real_terminate = tunnel_module.terminate_process
+        finished = []
+
+        def slow_terminate(process, timeout=5):
+            time.sleep(0.5)
+            real_terminate(process, timeout=timeout)
+            finished.append(True)
+
+        with patch.object(tunnel_module, "terminate_process", slow_terminate):
+            task = asyncio.ensure_future(manager.stop_tunnel())
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        # The cancelled caller only returned after the stop completed.
+        self.assertEqual(finished, [True])
+        self.assertFalse(manager._lock.locked())
+        self.assertIsNotNone(spawned.poll())
+
     async def test_successful_start_persists_identity_and_stop_clears_it(self):
         self._start_patches(self._fake_cloudflared(_URL_SCRIPT))
         manager = tunnel_module.CloudflareTunnelManager()
