@@ -32,6 +32,14 @@ def _encode_all_chunks(frames, fmt, quality, max_chunk_bytes, max_frame_bytes):
     return list(transfer_codec.encode_chunks(frames, fmt, quality, max_chunk_bytes, max_frame_bytes))
 
 
+def _encode_legacy_png_frame(image_batch, batch_idx):
+    """One frame as base64 uncompressed PNG for the legacy JSON transfer (runs in an executor)."""
+    img = tensor_to_pil(image_batch[batch_idx:batch_idx + 1], 0)
+    byte_io = io.BytesIO()
+    img.save(byte_io, format='PNG', compress_level=0)
+    return base64.b64encode(byte_io.getvalue()).decode('utf-8')
+
+
 def _exact_frame_bytes(image_batch):
     """Wire size of one exact frame, computed from shape/dtype before encoding."""
     from ..serverless_bridge import codec as bridge_codec
@@ -540,38 +548,35 @@ class DistributedCollectorNode:
         session = await get_client_session()
         url = f"{master_url}/distributed/job_complete"
 
-        payloads = []
         batch_size = 0 if image_batch is None else image_batch.shape[0]
         if batch_size == 0:
             if encoded_audio is None:
                 raise ValueError("Worker completion requires image or audio data")
-            payloads.append(
-                {
-                    "job_id": str(multi_job_id),
-                    "worker_id": str(worker_id),
-                    "batch_idx": 0,
-                    "audio": encoded_audio,
-                    "is_last": True,
-                }
-            )
-        else:
-            for batch_idx in range(batch_size):
-                img = tensor_to_pil(image_batch[batch_idx:batch_idx+1], 0)
-                byte_io = io.BytesIO()
-                img.save(byte_io, format='PNG', compress_level=0)
-                encoded_image = base64.b64encode(byte_io.getvalue()).decode('utf-8')
-                payload = {
-                    "job_id": str(multi_job_id),
-                    "worker_id": str(worker_id),
-                    "batch_idx": int(batch_idx),
-                    "image": f"data:image/png;base64,{encoded_image}",
-                    "is_last": bool(batch_idx == batch_size - 1),
-                }
-                if payload["is_last"] and encoded_audio is not None:
-                    payload["audio"] = encoded_audio
-                payloads.append(payload)
+            await self._post_json_completion(session, url, {
+                "job_id": str(multi_job_id),
+                "worker_id": str(worker_id),
+                "batch_idx": 0,
+                "audio": encoded_audio,
+                "is_last": True,
+            })
+            return
 
-        for payload in payloads:
+        # This coroutine runs on the server loop: encode each frame in the
+        # executor so the worker keeps answering probes, and one frame at a
+        # time so the whole batch is never held as base64 at once. Frames are
+        # still posted in order; is_last must arrive after every other frame.
+        loop = asyncio.get_running_loop()
+        for batch_idx in range(batch_size):
+            encoded_image = await loop.run_in_executor(None, _encode_legacy_png_frame, image_batch, batch_idx)
+            payload = {
+                "job_id": str(multi_job_id),
+                "worker_id": str(worker_id),
+                "batch_idx": int(batch_idx),
+                "image": f"data:image/png;base64,{encoded_image}",
+                "is_last": bool(batch_idx == batch_size - 1),
+            }
+            if payload["is_last"] and encoded_audio is not None:
+                payload["audio"] = encoded_audio
             await self._post_json_completion(session, url, payload)
 
     def _combine_audio(self, master_audio, worker_audio, empty_audio, worker_order=None):

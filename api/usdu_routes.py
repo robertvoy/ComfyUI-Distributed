@@ -13,6 +13,12 @@ from ..utils.logging import debug_log
 from ..utils.network import handle_api_error
 
 
+def _decode_full_image_sync(file_field):
+    """Read and decode one submitted dynamic-mode image (threadpool)."""
+    with Image.open(io.BytesIO(file_field.file.read())) as img:
+        return img.convert("RGB")
+
+
 @server.PromptServer.instance.routes.post("/distributed/heartbeat")
 async def heartbeat_endpoint(request):
     try:
@@ -73,7 +79,8 @@ async def submit_tiles_endpoint(request):
                     return web.json_response({"status": "success"})
 
         try:
-            tiles = _parse_tiles_from_form(data)
+            # PNG decode of a whole chunk of tiles must not block the server loop.
+            tiles = await asyncio.get_running_loop().run_in_executor(None, _parse_tiles_from_form, data)
         except ValueError as e:
             return await handle_api_error(request, str(e), 400)
 
@@ -126,8 +133,10 @@ async def submit_image_endpoint(request):
         # Handle image submission
         if 'full_image' in data and 'image_idx' in data:
             image_idx = int(data.get('image_idx'))
-            img_data = data['full_image'].file.read()
-            img = Image.open(io.BytesIO(img_data)).convert("RGB")
+            # Full upscaled frames are large; decode them off the server loop.
+            img = await asyncio.get_running_loop().run_in_executor(
+                None, _decode_full_image_sync, data['full_image']
+            )
 
             debug_log(f"Received full image {image_idx} from worker {worker_id}")
 

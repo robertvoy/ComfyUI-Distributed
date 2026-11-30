@@ -182,6 +182,13 @@ def _decode_audio_payload(audio_payload):
     return decode_audio_payload(audio_payload)
 
 
+def _decode_legacy_completion_sync(image_payload, audio_payload):
+    """Decode one legacy JSON completion (threadpool)."""
+    tensor = _decode_canonical_png_tensor(image_payload) if image_payload is not None else None
+    decoded_audio = _decode_audio_payload(audio_payload) if audio_payload is not None else None
+    return tensor, decoded_audio
+
+
 @server.PromptServer.instance.routes.post("/distributed/prepare_job")
 async def prepare_job_endpoint(request):
     try:
@@ -465,7 +472,10 @@ async def _job_complete_compressed(request):
     loop = asyncio.get_running_loop()
     try:
         tensors = await loop.run_in_executor(None, _decode_compressed_chunk_sync, envelope, parts)
-        decoded_audio = _decode_audio_payload(envelope.get("audio")) if envelope.get("audio") is not None else None
+        if envelope.get("audio") is not None:
+            decoded_audio = await loop.run_in_executor(None, _decode_audio_payload, envelope["audio"])
+        else:
+            decoded_audio = None
     except ValueError as exc:
         return await handle_api_error(request, exc, 400)
 
@@ -544,8 +554,16 @@ async def job_complete_endpoint(request):
             return await handle_api_error(request, errors, 400)
 
         try:
-            tensor = _decode_canonical_png_tensor(image_payload) if image_provided else None
-            decoded_audio = _decode_audio_payload(audio_payload) if audio_provided else None
+            # base64 + PNG decode of a full frame takes long enough to stall
+            # every other request (including other workers' uploads) if it
+            # runs on the server loop, as the multipart path already avoids.
+            loop = asyncio.get_running_loop()
+            tensor, decoded_audio = await loop.run_in_executor(
+                None,
+                _decode_legacy_completion_sync,
+                image_payload if image_provided else None,
+                audio_payload if audio_provided else None,
+            )
         except ValueError as exc:
             return await handle_api_error(request, exc, 400)
         multi_job_id = job_id.strip()

@@ -8,6 +8,29 @@ from ..utils.usdu_managment import MAX_PAYLOAD_SIZE, _send_heartbeat_to_master
 from ..utils.image import tensor_to_pil
 
 
+def _encode_tiles_sync(processed_tiles):
+    """PNG-encode processed tiles with their blend metadata (runs in an executor)."""
+    encoded = []
+    for tile_data in processed_tiles:
+        img = tensor_to_pil(tile_data['tile'], 0)
+        bio = io.BytesIO()
+        # Keep compression low to balance speed and size; adjust if needed
+        img.save(bio, format='PNG', compress_level=0)
+        encoded.append({
+            'bytes': bio.getvalue(),
+            'meta': {
+                'tile_idx': tile_data['tile_idx'],
+                'x': tile_data['x'],
+                'y': tile_data['y'],
+                'extracted_width': tile_data['extracted_width'],
+                'extracted_height': tile_data['extracted_height'],
+                **({'batch_idx': tile_data['batch_idx']} if 'batch_idx' in tile_data else {}),
+                **({'global_idx': tile_data['global_idx']} if 'global_idx' in tile_data else {}),
+            }
+        })
+    return encoded
+
+
 async def _post_form_with_retry(url, build_form, description, max_retries=5):
     """POST a multipart form, retrying with backoff.
 
@@ -48,26 +71,9 @@ class WorkerCommsMixin:
         total_tiles = len(processed_tiles)
         debug_log(f"Worker[{worker_id[:8]}] - Preparing to send {total_tiles} tiles (size-aware chunks)")
 
-        # Prepare encoded images and sizes to enable size-aware chunking
-        encoded = []
-        for idx, tile_data in enumerate(processed_tiles):
-            img = tensor_to_pil(tile_data['tile'], 0)
-            bio = io.BytesIO()
-            # Keep compression low to balance speed and size; adjust if needed
-            img.save(bio, format='PNG', compress_level=0)
-            raw = bio.getvalue()
-            encoded.append({
-                'bytes': raw,
-                'meta': {
-                    'tile_idx': tile_data['tile_idx'],
-                    'x': tile_data['x'],
-                    'y': tile_data['y'],
-                    'extracted_width': tile_data['extracted_width'],
-                    'extracted_height': tile_data['extracted_height'],
-                    **({'batch_idx': tile_data['batch_idx']} if 'batch_idx' in tile_data else {}),
-                    **({'global_idx': tile_data['global_idx']} if 'global_idx' in tile_data else {}),
-                }
-            })
+        # Prepare encoded images and sizes to enable size-aware chunking. This
+        # coroutine runs on the server loop, so encode in the executor.
+        encoded = await asyncio.get_running_loop().run_in_executor(None, _encode_tiles_sync, processed_tiles)
 
         # Size-aware chunking
         max_bytes = int(MAX_PAYLOAD_SIZE) - (1024 * 1024)  # 1MB headroom
