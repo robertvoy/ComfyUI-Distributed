@@ -609,7 +609,11 @@ def test_audio_at_another_rate_is_resampled_to_the_masters_rate(transport):
     assert combined["sample_rate"] == 44100
     # 1 s at 44.1 kHz plus 1 s at 22.05 kHz must be 2 s at 44.1 kHz, not 1.5 s.
     assert combined["waveform"].shape[-1] == 88200
-    assert torch.allclose(combined["waveform"][..., 44100:], torch.full((1, 2, 44100), 0.5), atol=1e-2)
+    # torchaudio's sinc resampler (used when installed) rings for a few samples
+    # at each end of a clip; the linear fallback does not. Check the interior.
+    edge = 64
+    worker_part = combined["waveform"][..., 44100 + edge:-edge]
+    assert torch.allclose(worker_part, torch.full_like(worker_part, 0.5), atol=1e-2)
 
 
 def test_a_workers_rate_no_longer_overrides_a_masters_44100(transport):
