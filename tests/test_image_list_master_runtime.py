@@ -235,6 +235,54 @@ class MasterRuntimeTests(unittest.IsolatedAsyncioTestCase):
         controller.close.assert_awaited_once()
         self.assertFalse(self.local_calls or self.dispatched or self.rt._MASTER_JOBS)
 
+    async def _run_with_item_format_capability(self, advertised):
+        self.workers.append({'id': 'remote', 'type': 'remote'})
+        self.create(participates=False, count=3)
+        # Images as a LoadImage node produces them: 8-bit pixels divided by 255.
+        for index, item in enumerate(self.state.items):
+            pixels = torch.randint(0, 256, (1, 8 + index, 6, 3), dtype=torch.uint8)
+            item['image'] = pixels.to(torch.float32) / 255.0
+        originals = [item['image'].clone() for item in self.state.items]
+        posted = []
+        plain_post, plain_get = self.post, self.get
+
+        def post(url, *, data=None, **kwargs):
+            if url.endswith('/distributed/image-list/item'):
+                posted.append(json.loads(data)['item']['image'])
+            return plain_post(url, data=data, **kwargs)
+
+        def get(url, **kwargs):
+            if url.endswith('/distributed/image-list/capabilities'):
+                return Response({'item_image_formats': advertised} if advertised is not None else {})
+            return plain_get(url, **kwargs)
+
+        self.post, self.get = post, get
+        result = await self.rt.run_image_list_job(self.context)
+        return result, originals, posted
+
+    async def test_exact_images_are_sent_as_png_and_arrive_unchanged(self):
+        result, originals, posted = await self._run_with_item_format_capability(['png'])
+        self.assertEqual(len(posted), 3)
+        self.assertTrue(all(image.get('encoding') == 'image-transfer-v1' for image in posted))
+        for sent, received in zip(originals, result[0]):
+            self.assertTrue(torch.equal(sent.view(torch.uint8), received.view(torch.uint8)))
+
+    async def _assert_float32_fallback(self, advertised):
+        result, originals, posted = await self._run_with_item_format_capability(advertised)
+        self.assertEqual(len(posted), 3)
+        self.assertTrue(all('encoding' not in image for image in posted))
+        for sent, received in zip(originals, result[0]):
+            self.assertTrue(torch.equal(sent, received))
+
+    async def test_worker_that_predates_the_capability_gets_float32(self):
+        await self._assert_float32_fallback(None)
+
+    async def test_worker_advertising_no_formats_gets_float32(self):
+        await self._assert_float32_fallback([])
+
+    async def test_worker_advertising_only_other_formats_gets_float32(self):
+        await self._assert_float32_fallback(['jpeg'])
+
     async def test_orchestrator_mode_never_instantiates_local_slot(self):
         self.workers.append({'id': 'worker', 'type': 'remote'})
         await self.rt.run_image_list_job(self.create(participates=False))

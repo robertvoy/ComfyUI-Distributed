@@ -6,6 +6,7 @@ import server
 
 from ..image_list.runtime import (
     IMAGE_TRANSFER_FORMATS,
+    ITEM_IMAGE_FORMATS,
     MAX_REQUEST_BYTES,
     PROTOCOL_VERSION,
     decode_result,
@@ -42,6 +43,7 @@ async def image_list_capabilities_endpoint(_request):
         "node_ids": ["DistributedImageListStart", "DistributedImageListEnd", "DistributedImageListGetValue"],
         "transport": "typed-float-tensor-json-v1",
         "image_transfer_formats": list(IMAGE_TRANSFER_FORMATS),
+        "item_image_formats": list(ITEM_IMAGE_FORMATS),
     })
 
 
