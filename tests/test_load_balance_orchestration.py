@@ -222,6 +222,30 @@ class DeferredLoadBalanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.lb_queue.records, [])
         self.assertEqual(self.lb_queue.queued, [])
 
+    async def test_master_validation_failure_happens_before_any_worker_is_dispatched(self):
+        self.prompt["2"]["inputs"]["load_balance"] = False
+        self.q.prepare_prompt_payload.side_effect = ValueError("missing model on master")
+        with self.assertRaises(ValueError):
+            await self._run()
+        # The failure must cost no worker GPU time and leave nothing behind.
+        self.q.dispatch_worker_prompt.assert_not_awaited()
+        self.q.queue_prompt_payload.assert_not_awaited()
+        self.assertEqual(self.ps.distributed_pending_jobs, {})
+
+    async def test_validated_prompt_is_reused_when_queueing_and_keeps_its_id(self):
+        self.prompt["2"]["inputs"]["load_balance"] = False
+        prepared = object()
+        self.q.prepare_prompt_payload.return_value = prepared
+        await self._run()
+        self.q.prepare_prompt_payload.assert_awaited_once()
+        validated_id = self.q.prepare_prompt_payload.call_args.kwargs["prompt_id"]
+        self.assertTrue(validated_id)
+        self.assertIs(self.q.queue_prompt_payload.call_args.kwargs["prepared"], prepared)
+
+    async def test_waiting_load_balanced_run_is_registered_under_the_validated_id(self):
+        prompt_id, *_ = await self._run()
+        self.assertEqual(self.q.prepare_prompt_payload.call_args.kwargs["prompt_id"], prompt_id)
+
     async def test_dispatcher_sweep_during_prompt_validation_keeps_the_run(self):
         """Regression: validation yields to the loop before the prompt is queued."""
         from test_load_balance_queue import FakePromptQueue

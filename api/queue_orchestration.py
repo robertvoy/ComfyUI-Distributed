@@ -5,7 +5,7 @@ import uuid
 
 import server
 
-from ..utils.async_helpers import queue_prompt_payload
+from ..utils.async_helpers import prepare_prompt_payload, queue_prompt_payload
 from ..utils.config import load_config
 from ..utils.constants import (
     ORCHESTRATION_MEDIA_SYNC_CONCURRENCY,
@@ -334,7 +334,7 @@ async def _prepare_worker_payload(
 
 def _register_waiting_run(prompt_index, job_id_map, candidates, *, master_may_run, master_url, config,
                           workflow_meta, client_id, use_websocket, media_sync_timeout_seconds,
-                          execution_trace_id, dispatched_worker=None):
+                          execution_trace_id, dispatched_worker=None, prompt_id=None):
     """Register a load-balanced run with the next-free-GPU dispatcher.
 
     Returns the prompt id the run is tracked under. Without ``dispatched_worker``
@@ -349,7 +349,7 @@ def _register_waiting_run(prompt_index, job_id_map, candidates, *, master_may_ru
     """
     from .orchestration.load_balance_queue import PendingRun, get_load_balance_queue
 
-    prompt_id = str(uuid.uuid4())
+    prompt_id = str(prompt_id) if prompt_id else str(uuid.uuid4())
 
     async def prepare_for_worker(worker):
         _, worker_prompt = await _prepare_worker_payload(
@@ -669,6 +669,21 @@ async def orchestrate_distributed_execution(
         prompt_index, enabled_ids, job_id_map, master_url, delegate_master, workflow_meta, image_list_mode
     )
 
+    # Validate the master prompt before any worker is prepared or dispatched: a
+    # master-side error (missing model, bad input) must fail the run here, not
+    # after the workers have already started rendering for it. The result is
+    # reused when the prompt is queued below. A run handed to a worker while
+    # the master waits queues its delegate prompt later, after the worker
+    # delivers, so there is nothing to validate up front for it.
+    planned_prompt_id = str(uuid.uuid4())
+    prepared_master = None
+    if hold_delegate_for_worker is None:
+        prepared_master = await prepare_prompt_payload(
+            master_prompt,
+            partial_execution_targets=target_kwargs.get("partial_execution_targets"),
+            prompt_id=planned_prompt_id,
+        )
+
     if active_workers:
         trace_debug(
             execution_trace_id,
@@ -790,6 +805,7 @@ async def orchestrate_distributed_execution(
             use_websocket=use_websocket,
             media_sync_timeout_seconds=media_sync_timeout_seconds,
             execution_trace_id=execution_trace_id,
+            prompt_id=planned_prompt_id,
         )
 
     try:
@@ -798,6 +814,7 @@ async def orchestrate_distributed_execution(
             workflow_meta,
             client_id,
             include_queue_metadata=True,
+            prepared=prepared_master,
             **target_kwargs,
         )
     except Exception:
