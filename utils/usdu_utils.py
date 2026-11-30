@@ -13,8 +13,9 @@ BLUR_KERNEL_SIZE = 15
 
 def tensor_to_pil(img_tensor, batch_index=0):
     # Takes a batch of images in the form of a tensor of shape [batch_size, height, width, channels]
-    # and returns an RGB PIL Image. Assumes channels=3
-    return Image.fromarray((255 * img_tensor[batch_index].cpu().numpy()).astype(np.uint8))
+    # and returns an RGB PIL Image. Assumes channels=3. Clip before the uint8
+    # cast so out-of-range values saturate instead of wrapping around.
+    return Image.fromarray(np.clip(255 * img_tensor[batch_index].cpu().numpy(), 0, 255).astype(np.uint8))
 
 
 def pil_to_tensor(image):
