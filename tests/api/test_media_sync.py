@@ -419,15 +419,20 @@ class MediaSyncSpeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(upload.await_args.kwargs["checked"])
         self.assertEqual(prompt["1"]["inputs"]["video"], "uploaded/clip.mp4")
 
-    def test_hash_is_cached_until_size_or_mtime_changes(self):
+    def test_hash_is_cached_until_the_file_changes(self):
         import os
+        from unittest.mock import patch
         path = str(self.video)
-        first = ms._md5_file_cached(path)
-        stat = os.stat(path)
-        # Same size and mtime: served from cache (proves no re-read).
-        self.video.write_bytes(b"w" * 4096)
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        self.assertEqual(ms._md5_file_cached(path), first)
-        # A real modification (new mtime) is re-hashed.
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
-        self.assertNotEqual(ms._md5_file_cached(path), first)
+        # Treat the just-written fixture as settled so its hash may be cached.
+        with patch.object(ms, "_HASH_RACY_WINDOW_NS", 0):
+            first = ms._md5_file_cached(path)
+            # Unchanged file: served from cache without re-reading it.
+            with patch("builtins.open", side_effect=AssertionError("file was re-read")):
+                self.assertEqual(ms._md5_file_cached(path), first)
+            # Replaced by same-length content with the mtime restored: re-hashed.
+            stat = os.stat(path)
+            replacement = self.root / "clip.mp4.new"
+            replacement.write_bytes(b"w" * 4096)
+            os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            os.replace(replacement, path)
+            self.assertNotEqual(ms._md5_file_cached(path), first)

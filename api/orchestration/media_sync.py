@@ -3,6 +3,7 @@ import hashlib
 import mimetypes
 import os
 import re
+import time
 
 import aiohttp
 
@@ -120,15 +121,34 @@ def _rewrite_prompt_media_inputs(prompt_obj, worker_media_paths):
 
 _HASH_CHUNK_BYTES = 1024 * 1024
 _HASH_CACHE_LIMIT = 512
-# full_path -> ((size, mtime_ns), md5). Media is re-synced to every remote
+# A file whose timestamps are this recent may still be written within the
+# same timestamp tick, so its hash is not cached (rehashed next time).
+_HASH_RACY_WINDOW_NS = 2_000_000_000
+# full_path -> (stat identity, md5). Media is re-synced to every remote
 # worker on every run; without this each sync re-read and re-hashed the file.
 _hash_cache = {}
 
 
+def _stat_identity(stat):
+    """Every stat field that changes when a file is replaced or rewritten.
+
+    st_dev/st_ino change when the path is replaced by another file (os.replace,
+    save-as-temp-then-rename). On POSIX st_ctime_ns is the inode change time and
+    moves on any content write or utime, even when size and mtime are restored.
+    On Windows st_ctime_ns is the creation time instead, so an in-place
+    same-length rewrite with a restored mtime is not visible here.
+    """
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _stat_is_settled(stat):
+    newest = max(stat.st_mtime_ns, stat.st_ctime_ns)
+    return time.time_ns() - newest > _HASH_RACY_WINDOW_NS
+
+
 def _md5_file_cached(full_path):
-    """md5 of a file, recomputed only when its size or mtime changes."""
-    stat = os.stat(full_path)
-    key = (stat.st_size, stat.st_mtime_ns)
+    """md5 of a file, reused only while the file's stat identity is unchanged."""
+    key = _stat_identity(os.stat(full_path))
     cached = _hash_cache.get(full_path)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -137,9 +157,14 @@ def _md5_file_cached(full_path):
         for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
             digest.update(chunk)
     value = digest.hexdigest()
-    if len(_hash_cache) >= _HASH_CACHE_LIMIT:
-        _hash_cache.pop(next(iter(_hash_cache)), None)
-    _hash_cache[full_path] = (key, value)
+    after = os.stat(full_path)
+    # Cache only a hash that provably describes one stable version of the file.
+    if _stat_identity(after) == key and _stat_is_settled(after):
+        if full_path not in _hash_cache and len(_hash_cache) >= _HASH_CACHE_LIMIT:
+            _hash_cache.pop(next(iter(_hash_cache)), None)
+        _hash_cache[full_path] = (key, value)
+    else:
+        _hash_cache.pop(full_path, None)
     return value
 
 
@@ -165,6 +190,12 @@ def _media_file_info_sync(filename):
 def _read_file_bytes_sync(full_path):
     with open(full_path, "rb") as f:
         return f.read()
+
+
+def _read_file_bytes_and_hash_sync(full_path):
+    """Read a file for upload and hash exactly the bytes that will be sent."""
+    file_bytes = _read_file_bytes_sync(full_path)
+    return file_bytes, hashlib.md5(file_bytes).hexdigest()
 
 
 def _load_media_file_sync(filename):
@@ -229,20 +260,37 @@ def _worker_media_target(filename, file_hash):
     return normalized
 
 
-async def _worker_has_media(worker, normalized, file_hash, trace_execution_id=None):
+# The worker hashes its copy; a large uncached video needs more than a few seconds.
+_CHECK_TIMEOUT_SECONDS = 60.0
+# Callers bound the whole sync (check + upload). The checks may use at most
+# this share of that budget, so a slow check always leaves time to upload.
+_CHECK_BUDGET_SHARE = 0.5
+# image_list/runtime.py wraps sync_worker_media in wait_for(..., timeout=60).
+DEFAULT_SYNC_BUDGET_SECONDS = 60.0
+
+
+async def _worker_has_media(worker, normalized, file_hash, trace_execution_id=None,
+                            timeout=_CHECK_TIMEOUT_SECONDS):
     """True when the worker already holds ``normalized`` with this hash; any failure means unknown."""
+    if timeout is None or timeout <= 0:
+        return False
     check_url = build_worker_url(worker, "/distributed/check_file")
-    try:
+
+    async def _check():
         session = await get_client_session()
         async with session.post(
             check_url,
             json={"filename": normalized, "hash": file_hash},
-            # The worker hashes its copy; a large video needs more than a few seconds.
-            timeout=aiohttp.ClientTimeout(total=60),
+            timeout=aiohttp.ClientTimeout(total=timeout),
         ) as resp:
             if resp.status == 200:
                 payload = await resp.json()
                 return bool(payload.get("exists") and payload.get("hash_matches"))
+        return False
+
+    try:
+        # Enforce the bound here too, not only through the client timeout.
+        return await asyncio.wait_for(_check(), timeout)
     except Exception as exc:
         if trace_execution_id:
             trace_debug(trace_execution_id, f"Media check failed for '{normalized}' on worker {worker.get('id')}: {exc}")
@@ -293,17 +341,25 @@ async def _upload_media_to_worker(worker, filename, file_bytes, file_hash, mime_
     return True, worker_path
 
 
-async def sync_worker_media(worker, prompt_obj, trace_execution_id=None):
-    """Sync referenced media files from master to a remote worker before dispatch."""
+async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_seconds=None):
+    """Sync referenced media files from master to a remote worker before dispatch.
+
+    ``budget_seconds`` is the caller's timeout for this whole call. Worker
+    checks run first and may use only part of it; files the worker lacks, or
+    whose check did not answer in time, are then uploaded.
+    """
     media_refs = _find_media_references(prompt_obj)
     if not media_refs:
         return
 
     loop = asyncio.get_running_loop()
+    budget = DEFAULT_SYNC_BUDGET_SECONDS if budget_seconds is None else float(budget_seconds)
+    check_deadline = loop.time() + max(0.0, budget) * _CHECK_BUDGET_SHARE
     uploaded = 0
     skipped = 0
     missing = 0
     worker_media_paths = {}
+    to_upload = []
     for filename in media_refs:
         try:
             full_path, file_hash, mime_type = await loop.run_in_executor(
@@ -323,15 +379,27 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None):
                 log(f"[Distributed] Failed to load media '{filename}' for worker sync: {exc}")
             continue
 
+        # Steady state: the worker already has this exact file, so the
+        # master neither reads it into memory nor uploads it again.
+        normalized = _worker_media_target(filename, file_hash)
+        check_timeout = min(_CHECK_TIMEOUT_SECONDS, check_deadline - loop.time())
+        if await _worker_has_media(worker, normalized, file_hash, trace_execution_id, timeout=check_timeout):
+            worker_media_paths[filename] = normalized
+            skipped += 1
+            continue
+        to_upload.append((filename, full_path, file_hash, mime_type))
+
+    for filename, full_path, checked_hash, mime_type in to_upload:
         try:
-            # Steady state: the worker already has this exact file, so the
-            # master neither reads it into memory nor uploads it again.
-            normalized = _worker_media_target(filename, file_hash)
-            if await _worker_has_media(worker, normalized, file_hash, trace_execution_id):
-                worker_media_paths[filename] = normalized
-                skipped += 1
-                continue
-            file_bytes = await loop.run_in_executor(None, _read_file_bytes_sync, full_path)
+            # Name the upload after the bytes actually sent: the file may have
+            # changed since it was hashed for the check.
+            file_bytes, file_hash = await loop.run_in_executor(None, _read_file_bytes_and_hash_sync, full_path)
+            if file_hash != checked_hash:
+                message = f"Media '{filename}' changed during worker sync; uploading its current content."
+                if trace_execution_id:
+                    trace_debug(trace_execution_id, message)
+                else:
+                    debug_log(f"[Distributed] {message}")
             changed, worker_path = await _upload_media_to_worker(
                 worker,
                 filename,
