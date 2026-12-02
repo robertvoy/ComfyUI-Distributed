@@ -43,6 +43,20 @@ def test_can_encode_image_mirrors_codec_limits():
     assert not image_codec.can_encode_image([1, 9000, 8, 3], 4, "png", LIMIT)
 
 
+def test_can_encode_image_exact_applies_encode_payload_checks():
+    from serverless_bridge import image_codec
+    LIMIT = rt.MAX_PAYLOAD_BYTES
+    small = torch.zeros(1, 8, 8, 3, dtype=torch.float32)
+    assert image_codec.can_encode_image(list(small.shape), 4, "exact", LIMIT)
+    image_codec.encode_image(small, transfer_format="exact", max_bytes=LIMIT)
+    # 192 MiB of float32 is over the 50 MiB limit; 2 channels is not an IMAGE.
+    for shape in ([1, 4000, 4000, 3], [1, 8, 8, 2]):
+        assert not image_codec.can_encode_image(shape, 4, "exact", LIMIT)
+        with pytest.raises(ValueError):
+            image_codec.encode_image(torch.zeros(*shape, dtype=torch.float32),
+                                     transfer_format="exact", max_bytes=LIMIT)
+
+
 # 2. -0.0 ---------------------------------------------------------------------
 
 def test_negative_zero_is_not_uint8_exact_and_keeps_its_bits():

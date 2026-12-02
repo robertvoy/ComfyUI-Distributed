@@ -253,9 +253,12 @@ def can_encode_image(shape, itemsize, transfer_format, max_bytes=MAX_PAYLOAD_BYT
     """
     try:
         fmt, _ = validate_options(transfer_format, DEFAULT_QUALITY)
+        limit = codec._byte_limit(max_bytes)
         if fmt == "exact":
-            return True
-        _encode_preflight(list(shape), itemsize, fmt, codec._byte_limit(max_bytes))
+            # encode_payload's own shape, channel and byte-limit checks.
+            codec._tensor_size("IMAGE", list(shape), itemsize, limit)
+        else:
+            _encode_preflight(list(shape), itemsize, fmt, limit)
     except ValueError:
         return False
     return True
