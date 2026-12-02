@@ -127,9 +127,22 @@ def _stat_identity(stat):
     st_dev/st_ino change when the path is replaced by another file. On POSIX
     st_ctime_ns is the inode change time and moves on any content write or
     utime. On Windows it is the creation time, so an in-place same-length
-    rewrite with a restored mtime is not visible here.
+    rewrite with a restored mtime is not visible here: see
+    _stat_tracks_content_changes.
     """
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _stat_tracks_content_changes():
+    """True when an unchanged stat identity proves the file's bytes are unchanged.
+
+    POSIX st_ctime is the inode change time and moves on every write or utime.
+    On Windows (every Python version) st_ctime is the creation time and an
+    in-place write keeps st_ino, so a same-length rewrite with a restored
+    mtime leaves every stat field as it was: there a cached hash is never reused.
+    Evaluated on every hash so tests can model either platform.
+    """
+    return os.name != "nt"
 
 
 def _md5_file_cached(full_path):
@@ -141,9 +154,10 @@ def _md5_file_cached(full_path):
     """
     import hashlib
 
+    trusted = _stat_tracks_content_changes()
     key = _stat_identity(os.stat(full_path))
     cached = _hash_cache.get(full_path)
-    if cached is not None and cached[0] == key:
+    if trusted and cached is not None and cached[0] == key:
         return cached[1]
     digest = hashlib.md5()
     with open(full_path, 'rb') as f:
@@ -153,7 +167,7 @@ def _md5_file_cached(full_path):
     after = os.stat(full_path)
     settled = time.time_ns() - max(after.st_mtime_ns, after.st_ctime_ns) > _HASH_RACY_WINDOW_NS
     # Cache only a hash that provably describes one stable version of the file.
-    if _stat_identity(after) == key and settled:
+    if trusted and _stat_identity(after) == key and settled:
         if full_path not in _hash_cache and len(_hash_cache) >= _HASH_CACHE_LIMIT:
             _hash_cache.pop(next(iter(_hash_cache)), None)
         _hash_cache[full_path] = (key, value)
