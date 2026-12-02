@@ -18,6 +18,7 @@ import types
 import wave
 from contextlib import asynccontextmanager
 from fractions import Fraction
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,6 +47,27 @@ def bootstrap():
         (run_root / name).mkdir()
         setattr(args, name + "_directory", str(run_root / name))
     return run_root
+
+
+async def check_native_interrupt_route(ps, nodes):
+    # Use the route ComfyUI registered. Queue snapshots and the interrupt sink
+    # are inert fixtures: no listener, running job, or real interrupt is involved.
+    route, = (r for r in ps.routes if r.method == "POST" and r.path == "/interrupt")
+    request = types.SimpleNamespace(json=AsyncMock(return_value={"prompt_id": "own"}))
+    for snapshot_owner, active_owner, expected in (
+        ("own", "own", ["own"]),
+        ("other", "other", []),
+        ("own", "successor", ["successor"]),  # stale snapshot is not proof of ownership
+    ):
+        snapshot = [[1, snapshot_owner, {}, {}, []]]
+        queue = types.SimpleNamespace(get_current_queue=lambda: (snapshot, []))
+        observed = []
+        with patch.object(ps, "prompt_queue", queue), patch.object(
+            nodes, "interrupt_processing", side_effect=lambda: observed.append(active_owner)
+        ):
+            response = await route.handler(request)
+        assert response.status == 200 and observed == expected, (snapshot_owner, active_owner, observed)
+    print("NATIVE_INTERRUPT_CONTRACT_OK")
 
 
 async def check(base):
@@ -83,6 +105,7 @@ async def check(base):
 
     asset_manager = default_asset_manager()
     ps = server.PromptServer(asyncio.get_running_loop(), asset_manager)
+    await check_native_interrupt_route(ps, nodes)
     ps.distributed_pending_jobs = {}
     ps.distributed_jobs_lock = asyncio.Lock()
     compiler = load("api.orchestration.serverless_media_prompt")

@@ -40,7 +40,7 @@ def test_typed_media_end_to_end_cpu():
             capture_output=True, text=True, timeout=150,
         )
     assert result.returncode == 0, result.stdout + result.stderr
-    for marker in ("NATIVE_INPUTS_AND_DIRECT_EXPORT_REFS_OK", "REAL_HTTP_BRIDGE_RESULTS_OK",
+    for marker in ("NATIVE_INTERRUPT_CONTRACT_OK", "NATIVE_INPUTS_AND_DIRECT_EXPORT_REFS_OK", "REAL_HTTP_BRIDGE_RESULTS_OK",
                    "MASTER_AND_DELEGATE_ORDER_OK", "ATOMIC_DECODE_REJECTION_OK",
                    "IMAGE_TRANSFER_HTTP_OK",
                    "MEDIA_END_TO_END_CPU_OK"):

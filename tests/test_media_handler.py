@@ -484,47 +484,6 @@ def test_partial_target_acceptance_is_not_reported_as_success(tmp_path):
     run(check())
 
 
-# Native routes are compiled from the pinned source, without importing ComfyUI
-# (which would initialize the GPU). All dependencies and HTTP are CPU-only.
-@pytest.mark.parametrize("current,requested,race,expected", [
-    ("own", "own", False, ["own"]),
-    ("other", "own", False, []),
-    ("own", "own", True, ["successor"]),
-])
-def test_pinned_native_interrupt_route_has_snapshot_race(current, requested, race, expected):
-    import ast
-    import logging
-    source = Path("/home/robert/ComfyUI_dev/server.py")
-    if not source.is_file():
-        pytest.skip("Pinned ComfyUI source unavailable")
-    tree = ast.parse(source.read_text())
-    routes = [node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef)
-              and any("/interrupt" in ast.unparse(d) for d in node.decorator_list)]
-    assert len(routes) == 1
-    route = routes[0]
-    route.decorator_list = []
-    interrupts = []
-    class Queue:
-        running = current
-        def get_current_queue(self):
-            snapshot = [[1, self.running, {}, {}, []]]
-            if race:
-                self.running = "successor"
-            return snapshot, []
-    queue = Queue()
-    scope = {"json": json, "logging": logging, "web": web,
-             "self": types.SimpleNamespace(prompt_queue=queue),
-             "nodes": types.SimpleNamespace(interrupt_processing=lambda: interrupts.append(queue.running))}
-    exec(compile(ast.Module(body=[route], type_ignores=[]), str(source), "exec"), scope)
-    async def check():
-        async def body():
-            return {"prompt_id": requested}
-        response = await scope[route.name](types.SimpleNamespace(json=body))
-        assert response.status == 200
-    run(check())
-    assert interrupts == expected
-
-
 def exporter_file(root, *, name="a" * 32 + ".bin", payload=b"result bytes"):
     directory = root / "distributed-media-v1" / hashlib.sha256(b"request:1").hexdigest()
     directory.mkdir(parents=True, exist_ok=True)
