@@ -89,7 +89,16 @@ export function installVisibilityPolling(extension) {
         return () => {};
     }
     const onVisibilityChange = () => {
-        if (isDocumentHidden() || !extension.panelElement) {
+        if (isDocumentHidden()) {
+            // Drop the pending check, so returning to the tab refreshes at
+            // once instead of waiting for a timer scheduled before it hid.
+            if (extension.statusCheckTimeout) {
+                clearTimeout(extension.statusCheckTimeout);
+                extension.statusCheckTimeout = null;
+            }
+            return;
+        }
+        if (!extension.panelElement) {
             return;
         }
         // A pending timer (or a running check) already continues the loop.
