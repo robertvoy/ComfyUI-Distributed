@@ -18,6 +18,7 @@ import types
 import wave
 from contextlib import asynccontextmanager
 from fractions import Fraction
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,6 +47,37 @@ def bootstrap():
         (run_root / name).mkdir()
         setattr(args, name + "_directory", str(run_root / name))
     return run_root
+
+
+async def check_native_interrupt_route(ps, nodes):
+    # Use the route ComfyUI registered. Queue snapshots and the interrupt sink
+    # are inert fixtures: no listener, running job, or real interrupt is involved.
+    route, = (r for r in ps.routes if r.method == "POST" and r.path == "/interrupt")
+    request = types.SimpleNamespace(json=AsyncMock(return_value={"prompt_id": "own"}))
+
+    async def check_case(initial_owner, expected, *, successor=None):
+        running_owner = initial_owner
+
+        def get_current_queue():
+            nonlocal running_owner
+            snapshot = [[1, running_owner, {}, {}, []]]
+            if successor is not None:
+                # The snapshot still names the old job when the handler receives it.
+                running_owner = successor
+            return snapshot, []
+
+        queue = types.SimpleNamespace(get_current_queue=get_current_queue)
+        observed = []
+        with patch.object(ps, "prompt_queue", queue), patch.object(
+            nodes, "interrupt_processing", side_effect=lambda: observed.append(running_owner)
+        ):
+            response = await route.handler(request)
+        assert response.status == 200 and observed == expected, (initial_owner, successor, observed)
+
+    await check_case("own", ["own"])
+    await check_case("other", [])
+    await check_case("own", ["successor"], successor="successor")
+    print("NATIVE_INTERRUPT_CONTRACT_OK")
 
 
 async def check(base):
@@ -83,6 +115,7 @@ async def check(base):
 
     asset_manager = default_asset_manager()
     ps = server.PromptServer(asyncio.get_running_loop(), asset_manager)
+    await check_native_interrupt_route(ps, nodes)
     ps.distributed_pending_jobs = {}
     ps.distributed_jobs_lock = asyncio.Lock()
     compiler = load("api.orchestration.serverless_media_prompt")

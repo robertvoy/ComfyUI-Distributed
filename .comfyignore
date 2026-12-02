@@ -1,0 +1,4 @@
+# Keep both test suites in Git, not in the installed custom node.
+/tests/
+/web/tests/
+/conftest.py
