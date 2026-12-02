@@ -14,6 +14,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -94,14 +95,10 @@ class _CacheCases:
         self.module._hash_cache.clear()
         self.opens = []
         self.real_stat_tracks_content_changes = self.module._stat_tracks_content_changes
-        # The racy-mtime guard would refuse to cache a just-written file;
-        # turn it off so these tests prove the cache key itself (-1, not 0:
-        # on a coarse clock the file's timestamp can equal "now").
         # The cache key is tested as on a platform whose stat tracks content
         # changes (POSIX); on Windows the cache is never reused at all.
         self.patches = [
             patch.object(self.module, "open", _counting_open(self.opens), create=True),
-            patch.object(self.module, "_HASH_RACY_WINDOW_NS", -1, create=True),
             patch.object(self.module, "_stat_tracks_content_changes", lambda: True),
         ]
         for p in self.patches:
@@ -114,8 +111,10 @@ class _CacheCases:
         self.tmp.cleanup()
 
     def _hash_twice_then_assert_cached(self):
-        self.assertEqual(self.hash_of(self.path), _md5(RED))
-        self.assertEqual(self.hash_of(self.path), _md5(RED))
+        # These cache-key cases do not depend on the host's timestamp resolution.
+        with patch.object(self.module, "_HASH_RACY_WINDOW_NS", -1):
+            self.assertEqual(self.hash_of(self.path), _md5(RED))
+            self.assertEqual(self.hash_of(self.path), _md5(RED))
         self.assertEqual(len(self.opens), 1, "an unchanged file must be served from the cache")
 
     def test_unchanged_file_is_hashed_once(self):
@@ -127,12 +126,17 @@ class _CacheCases:
         self.assertEqual(self.hash_of(self.path), _md5(BLUE))
 
     def test_in_place_rewrite_with_same_length_and_mtime_is_rehashed(self):
-        # Runs with this platform's real stat semantics: on POSIX st_ctime moves
-        # and the cache is reused until then; on Windows the cache is never
-        # reused, so every hash reads the file.
         with patch.object(self.module, "_stat_tracks_content_changes", self.real_stat_tracks_content_changes):
             tracks = self.module._stat_tracks_content_changes()
             self.assertEqual(tracks, os.name != "nt")
+            if tracks:
+                # Warm a genuinely settled file. With the guard disabled, a
+                # same-tick rewrite can share the original ctime on POSIX.
+                stat = os.stat(self.path)
+                settled_at = max(stat.st_mtime_ns, stat.st_ctime_ns) + self.module._HASH_RACY_WINDOW_NS + 1
+                remaining_ns = settled_at - time.time_ns()
+                if remaining_ns > 0:
+                    time.sleep(remaining_ns / 1_000_000_000)
             self.assertEqual(self.hash_of(self.path), _md5(RED))
             self.assertEqual(self.hash_of(self.path), _md5(RED))
             self.assertEqual(len(self.opens), 1 if tracks else 2)
@@ -142,9 +146,8 @@ class _CacheCases:
     def test_recently_modified_file_is_not_cached(self):
         # With the default guard, a file written just now may still be
         # changing within one timestamp tick: hash it again next time.
-        with patch.object(self.module, "_HASH_RACY_WINDOW_NS", 2_000_000_000, create=True):
-            self.hash_of(self.path)
-            self.hash_of(self.path)
+        self.hash_of(self.path)
+        self.hash_of(self.path)
         self.assertEqual(len(self.opens), 2)
 
 
