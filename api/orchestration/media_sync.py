@@ -168,11 +168,13 @@ def _md5_file_cached(full_path):
     return value
 
 
-def _media_file_info_sync(filename, with_hash=True):
+def _media_file_info_sync(filename, hash_deadline=None):
     """Resolve a media reference to (full_path, md5, mime type) without reading it into memory.
 
-    With ``with_hash=False`` the md5 is None: the caller will hash the bytes
-    it reads for upload instead.
+    ``hash_deadline`` is a ``time.monotonic()`` value (the clock asyncio's
+    loop.time() uses). Checked here, when the job actually runs, so a job
+    that waited in a busy executor does not start hashing after it: the md5
+    is then None and the caller hashes the bytes it reads for upload instead.
     """
     import folder_paths
 
@@ -180,6 +182,7 @@ def _media_file_info_sync(filename, with_hash=True):
     if not os.path.exists(full_path):
         raise FileNotFoundError(filename)
 
+    with_hash = hash_deadline is None or time.monotonic() < hash_deadline
     file_hash = _md5_file_cached(full_path) if with_hash else None
     mime_type = mimetypes.guess_type(full_path)[0]
     if not mime_type:
@@ -368,10 +371,9 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_
         # Once the check share of the budget is spent, stop hashing for checks:
         # the upload hashes the bytes it sends anyway, so the remaining time
         # goes to uploads instead of to reading files twice.
-        checking = loop.time() < check_deadline
         try:
             full_path, file_hash, mime_type = await loop.run_in_executor(
-                None, _media_file_info_sync, filename, checking
+                None, _media_file_info_sync, filename, check_deadline
             )
         except FileNotFoundError:
             missing += 1
