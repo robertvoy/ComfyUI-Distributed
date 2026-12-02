@@ -168,15 +168,19 @@ def _md5_file_cached(full_path):
     return value
 
 
-def _media_file_info_sync(filename):
-    """Resolve a media reference to (full_path, md5, mime type) without reading it into memory."""
+def _media_file_info_sync(filename, with_hash=True):
+    """Resolve a media reference to (full_path, md5, mime type) without reading it into memory.
+
+    With ``with_hash=False`` the md5 is None: the caller will hash the bytes
+    it reads for upload instead.
+    """
     import folder_paths
 
     full_path = folder_paths.get_annotated_filepath(filename)
     if not os.path.exists(full_path):
         raise FileNotFoundError(filename)
 
-    file_hash = _md5_file_cached(full_path)
+    file_hash = _md5_file_cached(full_path) if with_hash else None
     mime_type = mimetypes.guess_type(full_path)[0]
     if not mime_type:
         ext = os.path.splitext(full_path)[1].lower()
@@ -361,9 +365,13 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_
     worker_media_paths = {}
     to_upload = []
     for filename in media_refs:
+        # Once the check share of the budget is spent, stop hashing for checks:
+        # the upload hashes the bytes it sends anyway, so the remaining time
+        # goes to uploads instead of to reading files twice.
+        checking = loop.time() < check_deadline
         try:
             full_path, file_hash, mime_type = await loop.run_in_executor(
-                None, _media_file_info_sync, filename
+                None, _media_file_info_sync, filename, checking
             )
         except FileNotFoundError:
             missing += 1
@@ -379,6 +387,9 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_
                 log(f"[Distributed] Failed to load media '{filename}' for worker sync: {exc}")
             continue
 
+        if file_hash is None:
+            to_upload.append((filename, full_path, None, mime_type))
+            continue
         # Steady state: the worker already has this exact file, so the
         # master neither reads it into memory nor uploads it again.
         normalized = _worker_media_target(filename, file_hash)
@@ -394,7 +405,7 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_
             # Name the upload after the bytes actually sent: the file may have
             # changed since it was hashed for the check.
             file_bytes, file_hash = await loop.run_in_executor(None, _read_file_bytes_and_hash_sync, full_path)
-            if file_hash != checked_hash:
+            if checked_hash is not None and file_hash != checked_hash:
                 message = f"Media '{filename}' changed during worker sync; uploading its current content."
                 if trace_execution_id:
                     trace_debug(trace_execution_id, message)

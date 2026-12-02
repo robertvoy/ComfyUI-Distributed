@@ -101,10 +101,11 @@ class _CacheCases:
         self.module._hash_cache.clear()
         self.opens = []
         # The racy-mtime guard would refuse to cache a just-written file;
-        # turn it off so these tests prove the cache key itself.
+        # turn it off so these tests prove the cache key itself (-1, not 0:
+        # on a coarse clock the file's timestamp can equal "now").
         self.patches = [
             patch.object(self.module, "open", _counting_open(self.opens), create=True),
-            patch.object(self.module, "_HASH_RACY_WINDOW_NS", 0, create=True),
+            patch.object(self.module, "_HASH_RACY_WINDOW_NS", -1, create=True),
         ]
         for p in self.patches:
             p.start()
@@ -266,6 +267,53 @@ class CheckThenUploadRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(final_path, worker_files)
         self.assertEqual(worker_files[final_path], new_bytes)
         self.assertEqual(final_path, f"distributed-media/output/{_md5(new_bytes)}/ref.png")
+
+    async def test_files_after_the_check_budget_are_uploaded_without_a_check_hash(self):
+        # A slow check on the first file spends the check share of the budget;
+        # the second file must then go straight to upload: not hashed for a
+        # check (that time belongs to the upload) and not checked.
+        second = self.root / "output" / "shared" / "second.png"
+        second.write_bytes(b"second file bytes")
+        checks, uploads = [], []
+        hashed = []
+        real_md5 = self.ms._md5_file_cached
+
+        def counting_md5(path):
+            hashed.append(os.path.basename(path))
+            return real_md5(path)
+
+        class _SlowResponse(_Response):
+            async def __aenter__(self):
+                await asyncio.sleep(5.0)  # longer than the whole check share (1 s)
+                return self
+
+        def post(url, *, json=None, data=None, **kwargs):
+            if url.endswith("/check_file"):
+                checks.append(json["filename"])
+                return _SlowResponse({"exists": True, "hash_matches": True})
+            uploads.append(data.fields["filename"])
+            return _Response({"name": data.fields["filename"], "subfolder": data.fields["subfolder"]})
+
+        class Form(_Form):
+            def add_field(self, name, value, filename=None, **kwargs):
+                super().add_field(name, value)
+                if filename is not None:
+                    self.fields["filename"] = filename
+
+        prompt = {
+            "1": {"inputs": {"image": "shared/ref.png [output]"}},
+            "2": {"inputs": {"image": "shared/second.png [output]"}},
+        }
+        with patch.object(self.ms, "get_client_session", AsyncMock(return_value=types.SimpleNamespace(post=post))), \
+             patch.object(self.ms, "aiohttp", types.SimpleNamespace(FormData=Form, ClientTimeout=lambda **kw: kw)), \
+             patch.object(self.ms, "_md5_file_cached", counting_md5):
+            await self.ms.sync_worker_media({"id": "w1"}, prompt, budget_seconds=2.0)
+
+        self.assertEqual(len(checks), 1, "only the first file is checked")
+        self.assertEqual(hashed, ["ref.png"], "the second file is not hashed for a check")
+        self.assertEqual(sorted(uploads), ["ref.png", "second.png"])
+        self.assertEqual(prompt["2"]["inputs"]["image"],
+                         f"distributed-media/output/{_md5(b'second file bytes')}/second.png")
 
 
 if __name__ == "__main__":
