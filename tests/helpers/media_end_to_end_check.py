@@ -54,19 +54,29 @@ async def check_native_interrupt_route(ps, nodes):
     # are inert fixtures: no listener, running job, or real interrupt is involved.
     route, = (r for r in ps.routes if r.method == "POST" and r.path == "/interrupt")
     request = types.SimpleNamespace(json=AsyncMock(return_value={"prompt_id": "own"}))
-    for snapshot_owner, active_owner, expected in (
-        ("own", "own", ["own"]),
-        ("other", "other", []),
-        ("own", "successor", ["successor"]),  # stale snapshot is not proof of ownership
-    ):
-        snapshot = [[1, snapshot_owner, {}, {}, []]]
-        queue = types.SimpleNamespace(get_current_queue=lambda: (snapshot, []))
+
+    async def check_case(initial_owner, expected, *, successor=None):
+        running_owner = initial_owner
+
+        def get_current_queue():
+            nonlocal running_owner
+            snapshot = [[1, running_owner, {}, {}, []]]
+            if successor is not None:
+                # The snapshot still names the old job when the handler receives it.
+                running_owner = successor
+            return snapshot, []
+
+        queue = types.SimpleNamespace(get_current_queue=get_current_queue)
         observed = []
         with patch.object(ps, "prompt_queue", queue), patch.object(
-            nodes, "interrupt_processing", side_effect=lambda: observed.append(active_owner)
+            nodes, "interrupt_processing", side_effect=lambda: observed.append(running_owner)
         ):
             response = await route.handler(request)
-        assert response.status == 200 and observed == expected, (snapshot_owner, active_owner, observed)
+        assert response.status == 200 and observed == expected, (initial_owner, successor, observed)
+
+    await check_case("own", ["own"])
+    await check_case("other", [])
+    await check_case("own", ["successor"], successor="successor")
     print("NATIVE_INTERRUPT_CONTRACT_OK")
 
 
