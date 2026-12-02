@@ -136,9 +136,22 @@ def _stat_identity(stat):
     save-as-temp-then-rename). On POSIX st_ctime_ns is the inode change time and
     moves on any content write or utime, even when size and mtime are restored.
     On Windows st_ctime_ns is the creation time instead, so an in-place
-    same-length rewrite with a restored mtime is not visible here.
+    same-length rewrite with a restored mtime is not visible here: see
+    _stat_tracks_content_changes.
     """
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _stat_tracks_content_changes():
+    """True when an unchanged stat identity proves the file's bytes are unchanged.
+
+    POSIX st_ctime is the inode change time and moves on every write or utime.
+    On Windows (every Python version) st_ctime is the creation time and an
+    in-place write keeps st_ino, so a same-length rewrite with a restored
+    mtime leaves every stat field as it was: there a cached hash is never reused.
+    Evaluated on every hash so tests can model either platform.
+    """
+    return os.name != "nt"
 
 
 def _stat_is_settled(stat):
@@ -146,44 +159,52 @@ def _stat_is_settled(stat):
     return time.time_ns() - newest > _HASH_RACY_WINDOW_NS
 
 
-def _md5_file_cached(full_path):
-    """md5 of a file, reused only while the file's stat identity is unchanged."""
-    key = _stat_identity(os.stat(full_path))
+def _cached_md5(full_path, key):
+    """The cached md5 for ``full_path`` if its stat identity is still ``key``, else None."""
+    if not _stat_tracks_content_changes():
+        return None
     cached = _hash_cache.get(full_path)
     if cached is not None and cached[0] == key:
         return cached[1]
-    digest = hashlib.md5()
-    with open(full_path, "rb") as f:
-        for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
-            digest.update(chunk)
-    value = digest.hexdigest()
-    after = os.stat(full_path)
-    # Cache only a hash that provably describes one stable version of the file.
-    if _stat_identity(after) == key and _stat_is_settled(after):
+    return None
+
+
+def _remember_md5(full_path, key, after, value):
+    """Cache only a hash that provably describes one stable version of the file.
+
+    ``key`` is the stat identity before the read, ``after`` the stat after it.
+    """
+    if _stat_tracks_content_changes() and _stat_identity(after) == key and _stat_is_settled(after):
         if full_path not in _hash_cache and len(_hash_cache) >= _HASH_CACHE_LIMIT:
             _hash_cache.pop(next(iter(_hash_cache)), None)
         _hash_cache[full_path] = (key, value)
     else:
         _hash_cache.pop(full_path, None)
+
+
+def _md5_file_cached(full_path):
+    """md5 of a file, reused only while the file's stat identity is unchanged."""
+    key = _stat_identity(os.stat(full_path))
+    cached = _cached_md5(full_path, key)
+    if cached is not None:
+        return cached
+    digest = hashlib.md5()
+    with open(full_path, "rb") as f:
+        for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    _remember_md5(full_path, key, os.stat(full_path), value)
     return value
 
 
-def _media_file_info_sync(filename, hash_deadline=None):
-    """Resolve a media reference to (full_path, md5, mime type) without reading it into memory.
-
-    ``hash_deadline`` is a ``time.monotonic()`` value (the clock asyncio's
-    loop.time() uses). Checked here, when the job actually runs, so a job
-    that waited in a busy executor does not start hashing after it: the md5
-    is then None and the caller hashes the bytes it reads for upload instead.
-    """
+def _resolve_media_file(filename):
+    """Resolve a media reference to (full_path, mime type); FileNotFoundError if absent."""
     import folder_paths
 
     full_path = folder_paths.get_annotated_filepath(filename)
     if not os.path.exists(full_path):
         raise FileNotFoundError(filename)
 
-    with_hash = hash_deadline is None or time.monotonic() < hash_deadline
-    file_hash = _md5_file_cached(full_path) if with_hash else None
     mime_type = mimetypes.guess_type(full_path)[0]
     if not mime_type:
         ext = os.path.splitext(full_path)[1].lower()
@@ -191,7 +212,56 @@ def _media_file_info_sync(filename, hash_deadline=None):
             mime_type = "video/mp4"
         else:
             mime_type = "image/png"
+    return full_path, mime_type
+
+
+def _hash_deadline_open(hash_deadline):
+    """``hash_deadline`` is a ``time.monotonic()`` value (the clock asyncio's loop.time() uses).
+
+    Checked when the job actually runs, so a job that waited in a busy
+    executor does not start hashing after it.
+    """
+    return hash_deadline is None or time.monotonic() < hash_deadline
+
+
+def _media_file_info_sync(filename, hash_deadline=None):
+    """Resolve a media reference to (full_path, md5, mime type) without reading it into memory.
+
+    Past ``hash_deadline`` the md5 is None and the caller hashes the bytes it
+    reads for upload instead.
+    """
+    full_path, mime_type = _resolve_media_file(filename)
+    file_hash = _md5_file_cached(full_path) if _hash_deadline_open(hash_deadline) else None
     return full_path, file_hash, mime_type
+
+
+def _media_file_for_sync(filename, hash_deadline=None):
+    """Resolve and hash a media reference for a worker sync, reading it at most once.
+
+    Returns (full_path, md5, mime type, held). A cached hash costs no read and
+    ``held`` is None. On a cache miss the whole file is read once, the md5 is
+    of exactly those bytes, and ``held`` is (bytes, stat identity at the read,
+    or None when the file changed during the read) so the caller can upload
+    them without reading the file again. Past ``hash_deadline`` the md5 and
+    ``held`` are None: the upload reads and hashes the file itself.
+    """
+    full_path, mime_type = _resolve_media_file(filename)
+    if not _hash_deadline_open(hash_deadline):
+        return full_path, None, mime_type, None
+    key = _stat_identity(os.stat(full_path))
+    cached = _cached_md5(full_path, key)
+    if cached is not None:
+        return full_path, cached, mime_type, None
+    file_bytes = _read_file_bytes_sync(full_path)
+    value = hashlib.md5(file_bytes).hexdigest()
+    after = os.stat(full_path)
+    _remember_md5(full_path, key, after, value)
+    read_identity = key if _stat_identity(after) == key else None
+    return full_path, value, mime_type, (file_bytes, read_identity)
+
+
+def _stat_identity_sync(full_path):
+    return _stat_identity(os.stat(full_path))
 
 
 def _read_file_bytes_sync(full_path):
@@ -367,13 +437,56 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_
     missing = 0
     worker_media_paths = {}
     to_upload = []
+
+    async def _upload(filename, full_path, checked_hash, mime_type, file_bytes=None):
+        """Upload one file the worker lacks.
+
+        ``file_bytes`` are bytes already read whose md5 is ``checked_hash``;
+        without them the file is read and hashed here. Either way the upload
+        is named after the bytes actually sent.
+        """
+        nonlocal uploaded, skipped
+        try:
+            if file_bytes is not None:
+                file_hash = checked_hash
+            else:
+                # The file may have changed since it was hashed for the check.
+                file_bytes, file_hash = await loop.run_in_executor(None, _read_file_bytes_and_hash_sync, full_path)
+                if checked_hash is not None and file_hash != checked_hash:
+                    message = f"Media '{filename}' changed during worker sync; uploading its current content."
+                    if trace_execution_id:
+                        trace_debug(trace_execution_id, message)
+                    else:
+                        debug_log(f"[Distributed] {message}")
+            changed, worker_path = await _upload_media_to_worker(
+                worker,
+                filename,
+                file_bytes,
+                file_hash,
+                mime_type,
+                trace_execution_id=trace_execution_id,
+                checked=True,
+            )
+            del file_bytes
+            if worker_path:
+                worker_media_paths[filename] = worker_path
+            if changed:
+                uploaded += 1
+            else:
+                skipped += 1
+        except Exception as exc:
+            if trace_execution_id:
+                trace_info(trace_execution_id, f"Failed to upload media '{filename}' to worker {worker.get('id')}: {exc}")
+            else:
+                log(f"[Distributed] Failed to upload media '{filename}' to worker {worker.get('id')}: {exc}")
+
     for filename in media_refs:
         # Once the check share of the budget is spent, stop hashing for checks:
         # the upload hashes the bytes it sends anyway, so the remaining time
         # goes to uploads instead of to reading files twice.
         try:
-            full_path, file_hash, mime_type = await loop.run_in_executor(
-                None, _media_file_info_sync, filename, check_deadline
+            full_path, file_hash, mime_type, held = await loop.run_in_executor(
+                None, _media_file_for_sync, filename, check_deadline
             )
         except FileNotFoundError:
             missing += 1
@@ -397,43 +510,38 @@ async def sync_worker_media(worker, prompt_obj, trace_execution_id=None, budget_
         normalized = _worker_media_target(filename, file_hash)
         check_timeout = min(_CHECK_TIMEOUT_SECONDS, check_deadline - loop.time())
         if await _worker_has_media(worker, normalized, file_hash, trace_execution_id, timeout=check_timeout):
+            held = None  # drop any bytes read for the hash
             worker_media_paths[filename] = normalized
             skipped += 1
             continue
-        to_upload.append((filename, full_path, file_hash, mime_type))
+        if held is None:
+            # A cached hash: no bytes in hand, so read at upload time.
+            to_upload.append((filename, full_path, file_hash, mime_type))
+            continue
+        # A cache miss read the whole file to hash it: upload those bytes now,
+        # so a sync holds at most one file's bytes at a time and never reads
+        # an unchanged file twice. The check clock is paused while this upload
+        # runs, so a slow upload does not cost later files their check.
+        upload_started = loop.time()
+        file_bytes, read_identity = held
+        held = None
+        if read_identity is not None:
+            try:
+                current_identity = await loop.run_in_executor(None, _stat_identity_sync, full_path)
+            except OSError:
+                current_identity = None
+            if current_identity != read_identity:
+                read_identity = None
+        if read_identity is None:
+            # The file changed after (or during) the read: upload its current
+            # content under the hash of those bytes instead.
+            file_bytes = None
+        await _upload(filename, full_path, file_hash, mime_type, file_bytes)
+        file_bytes = None
+        check_deadline += loop.time() - upload_started
 
     for filename, full_path, checked_hash, mime_type in to_upload:
-        try:
-            # Name the upload after the bytes actually sent: the file may have
-            # changed since it was hashed for the check.
-            file_bytes, file_hash = await loop.run_in_executor(None, _read_file_bytes_and_hash_sync, full_path)
-            if checked_hash is not None and file_hash != checked_hash:
-                message = f"Media '{filename}' changed during worker sync; uploading its current content."
-                if trace_execution_id:
-                    trace_debug(trace_execution_id, message)
-                else:
-                    debug_log(f"[Distributed] {message}")
-            changed, worker_path = await _upload_media_to_worker(
-                worker,
-                filename,
-                file_bytes,
-                file_hash,
-                mime_type,
-                trace_execution_id=trace_execution_id,
-                checked=True,
-            )
-            del file_bytes
-            if worker_path:
-                worker_media_paths[filename] = worker_path
-            if changed:
-                uploaded += 1
-            else:
-                skipped += 1
-        except Exception as exc:
-            if trace_execution_id:
-                trace_info(trace_execution_id, f"Failed to upload media '{filename}' to worker {worker.get('id')}: {exc}")
-            else:
-                log(f"[Distributed] Failed to upload media '{filename}' to worker {worker.get('id')}: {exc}")
+        await _upload(filename, full_path, checked_hash, mime_type)
 
     _rewrite_prompt_media_inputs(prompt_obj, worker_media_paths)
 

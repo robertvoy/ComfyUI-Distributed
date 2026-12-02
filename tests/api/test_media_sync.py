@@ -397,12 +397,18 @@ class MediaSyncSpeedTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock, patch
         prompt = {"1": {"inputs": {"video": "clip.mp4"}}}
         upload = AsyncMock()
-        with patch.object(ms, "_worker_has_media", AsyncMock(return_value=True)) as has_media, \
-             patch.object(ms, "_read_file_bytes_sync") as read_bytes, \
-             patch.object(ms, "_upload_media_to_worker", upload):
-            await ms.sync_worker_media({"id": "w1"}, prompt)
+        # Steady state on a platform whose stat tracks content changes: the
+        # hash is already cached (a cold file is read once, to hash it).
+        with patch.object(ms, "_stat_tracks_content_changes", lambda: True), \
+             patch.object(ms, "_HASH_RACY_WINDOW_NS", -1):
+            digest = ms._md5_file_cached(str(self.video))
+            with patch.object(ms, "_worker_has_media", AsyncMock(return_value=True)) as has_media, \
+                 patch.object(ms, "_read_file_bytes_sync") as read_bytes, \
+                 patch.object(ms, "open", side_effect=AssertionError("file was read"), create=True), \
+                 patch.object(ms, "_upload_media_to_worker", upload):
+                await ms.sync_worker_media({"id": "w1"}, prompt)
         has_media.assert_awaited_once()
-        self.assertEqual(has_media.await_args.args[1:3], ("clip.mp4", ms._md5_file_cached(str(self.video))))
+        self.assertEqual(has_media.await_args.args[1:3], ("clip.mp4", digest))
         read_bytes.assert_not_called()
         upload.assert_not_awaited()
         self.assertEqual(prompt["1"]["inputs"]["video"], "clip.mp4")
@@ -425,7 +431,10 @@ class MediaSyncSpeedTests(unittest.IsolatedAsyncioTestCase):
         path = str(self.video)
         # Treat the just-written fixture as settled so its hash may be cached
         # (-1, not 0: on a coarse clock the file's timestamp can equal "now").
-        with patch.object(ms, "_HASH_RACY_WINDOW_NS", -1):
+        # The cache key is tested as on a platform whose stat tracks content
+        # changes (POSIX); on Windows the cache is never reused at all.
+        with patch.object(ms, "_HASH_RACY_WINDOW_NS", -1), \
+             patch.object(ms, "_stat_tracks_content_changes", lambda: True):
             first = ms._md5_file_cached(path)
             # Unchanged file: served from cache without re-reading it.
             with patch("builtins.open", side_effect=AssertionError("file was re-read")):

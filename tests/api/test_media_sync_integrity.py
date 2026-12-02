@@ -80,13 +80,6 @@ def _rewrite_in_place_same_length(path, data):
     assert (after.st_size, after.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
 
 
-_WINDOWS_IN_PLACE_REASON = (
-    "Windows (Python 3.12) os.stat has no inode-change time: st_ctime is the creation time "
-    "and st_ino stays the same, so a same-length in-place rewrite with a restored mtime "
-    "cannot be told apart from an unchanged file without re-reading it."
-)
-
-
 class _CacheCases:
     """Shared cases; subclasses supply hash_of(path) and the module to patch."""
 
@@ -100,12 +93,16 @@ class _CacheCases:
             f.write(RED)
         self.module._hash_cache.clear()
         self.opens = []
+        self.real_stat_tracks_content_changes = self.module._stat_tracks_content_changes
         # The racy-mtime guard would refuse to cache a just-written file;
         # turn it off so these tests prove the cache key itself (-1, not 0:
         # on a coarse clock the file's timestamp can equal "now").
+        # The cache key is tested as on a platform whose stat tracks content
+        # changes (POSIX); on Windows the cache is never reused at all.
         self.patches = [
             patch.object(self.module, "open", _counting_open(self.opens), create=True),
             patch.object(self.module, "_HASH_RACY_WINDOW_NS", -1, create=True),
+            patch.object(self.module, "_stat_tracks_content_changes", lambda: True),
         ]
         for p in self.patches:
             p.start()
@@ -129,11 +126,18 @@ class _CacheCases:
         _replace_same_length(self.path, BLUE)
         self.assertEqual(self.hash_of(self.path), _md5(BLUE))
 
-    @unittest.skipIf(os.name == "nt", _WINDOWS_IN_PLACE_REASON)
     def test_in_place_rewrite_with_same_length_and_mtime_is_rehashed(self):
-        self._hash_twice_then_assert_cached()
-        _rewrite_in_place_same_length(self.path, BLUE)
-        self.assertEqual(self.hash_of(self.path), _md5(BLUE))
+        # Runs with this platform's real stat semantics: on POSIX st_ctime moves
+        # and the cache is reused until then; on Windows the cache is never
+        # reused, so every hash reads the file.
+        with patch.object(self.module, "_stat_tracks_content_changes", self.real_stat_tracks_content_changes):
+            tracks = self.module._stat_tracks_content_changes()
+            self.assertEqual(tracks, os.name != "nt")
+            self.assertEqual(self.hash_of(self.path), _md5(RED))
+            self.assertEqual(self.hash_of(self.path), _md5(RED))
+            self.assertEqual(len(self.opens), 1 if tracks else 2)
+            _rewrite_in_place_same_length(self.path, BLUE)
+            self.assertEqual(self.hash_of(self.path), _md5(BLUE))
 
     def test_recently_modified_file_is_not_cached(self):
         # With the default guard, a file written just now may still be
@@ -271,16 +275,21 @@ class CheckThenUploadRaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_files_after_the_check_budget_are_uploaded_without_a_check_hash(self):
         # A slow check on the first file spends the check share of the budget;
         # the second file must then go straight to upload: not hashed for a
-        # check (that time belongs to the upload) and not checked.
+        # check (that time belongs to the upload) and not checked. Each file
+        # is read from disk once: the first for its check hash (and that read
+        # is uploaded), the second only for its upload.
         second = self.root / "output" / "shared" / "second.png"
         second.write_bytes(b"second file bytes")
         checks, uploads = [], []
+        opens = []
         hashed = []
-        real_md5 = self.ms._md5_file_cached
+        real_for_sync = self.ms._media_file_for_sync
 
-        def counting_md5(path):
-            hashed.append(os.path.basename(path))
-            return real_md5(path)
+        def recording_for_sync(filename, hash_deadline=None):
+            result = real_for_sync(filename, hash_deadline)
+            if result[1] is not None:
+                hashed.append(os.path.basename(result[0]))
+            return result
 
         class _SlowResponse(_Response):
             async def __aenter__(self):
@@ -306,11 +315,14 @@ class CheckThenUploadRaceTests(unittest.IsolatedAsyncioTestCase):
         }
         with patch.object(self.ms, "get_client_session", AsyncMock(return_value=types.SimpleNamespace(post=post))), \
              patch.object(self.ms, "aiohttp", types.SimpleNamespace(FormData=Form, ClientTimeout=lambda **kw: kw)), \
-             patch.object(self.ms, "_md5_file_cached", counting_md5):
+             patch.object(self.ms, "open", _counting_open(opens), create=True), \
+             patch.object(self.ms, "_media_file_for_sync", recording_for_sync):
             await self.ms.sync_worker_media({"id": "w1"}, prompt, budget_seconds=2.0)
 
         self.assertEqual(len(checks), 1, "only the first file is checked")
         self.assertEqual(hashed, ["ref.png"], "the second file is not hashed for a check")
+        self.assertEqual(sorted(os.path.basename(p) for p in opens), ["ref.png", "second.png"],
+                         "each file is read once; the second is not hashed for a check")
         self.assertEqual(sorted(uploads), ["ref.png", "second.png"])
         self.assertEqual(prompt["2"]["inputs"]["image"],
                          f"distributed-media/output/{_md5(b'second file bytes')}/second.png")
