@@ -317,7 +317,8 @@ async def _prepare_worker_payload(
             async with media_sync_semaphore:
                 try:
                     await asyncio.wait_for(
-                        sync_worker_media(worker, worker_prompt, trace_execution_id=trace_execution_id),
+                        sync_worker_media(worker, worker_prompt, trace_execution_id=trace_execution_id,
+                                          budget_seconds=media_sync_timeout_seconds),
                         timeout=media_sync_timeout_seconds,
                     )
                 except asyncio.TimeoutError:

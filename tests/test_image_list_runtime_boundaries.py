@@ -90,7 +90,7 @@ class RuntimeBoundaryTests(unittest.IsolatedAsyncioTestCase):
         sys.modules['comfy'] = comfy
         sys.modules['comfy.model_management'] = comfy.model_management
 
-    async def sync_media(self, worker, prompt):
+    async def sync_media(self, worker, prompt, **kwargs):
         prompt['7']['inputs']['image'] = 'shared/ref.png'
 
     async def dispatch_prompt(self, worker, prompt, meta, **kwargs):

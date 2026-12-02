@@ -5,6 +5,7 @@ are replaced. Tensor/audio codecs, multipart bodies and aiohttp are real; no
 running ComfyUI service, GPU, provider or external network access is required.
 """
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 import importlib
 import importlib.util
@@ -548,5 +549,31 @@ def test_exact_audio_is_preserved_and_only_final_completion_is_terminal(transpor
             if separate:
                 assert items[-1]["tensor"] is None
                 assert ctx.requests[-1]["content_type"] == "application/json"
+
+    asyncio.run(scenario())
+
+
+def test_legacy_png_frames_arrive_in_order_with_out_of_range_values_saturated(transport, monkeypatch):
+    images = torch.linspace(-0.25, 1.25, 4 * 3 * 5 * 3).reshape(4, 3, 5, 3)
+    encode_threads = []
+    real_encode = transport.collector._encode_legacy_png_frame
+
+    def tracking_encode(batch, index):
+        encode_threads.append(threading.get_ident())
+        return real_encode(batch, index)
+
+    monkeypatch.setattr(transport.collector, "_encode_legacy_png_frame", tracking_encode)
+
+    async def scenario():
+        async with endpoint(transport, monkeypatch) as ctx:
+            await send(ctx, images, fmt="legacy_png")
+            items = queued_items(ctx.queue)
+            assert [item["image_index"] for item in items] == [0, 1, 2, 3]
+            assert [item["is_last"] for item in items] == [False, False, False, True]
+            expected = (images.clamp(0, 1) * 255).to(torch.uint8).float() / 255
+            assert torch.equal(torch.cat([item["tensor"] for item in items]), expected)
+            # Encoding ran in the executor, never on the server loop thread.
+            assert len(encode_threads) == 4
+            assert threading.get_ident() not in encode_threads
 
     asyncio.run(scenario())

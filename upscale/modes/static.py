@@ -48,7 +48,7 @@ class StaticModeMixin:
 
     def _extract_and_process_tile(
         self,
-        upscaled_image,
+        source_images,
         tile_id,
         all_tiles,
         tile_width,
@@ -68,11 +68,13 @@ class StaticModeMixin:
         tiled_decode,
         width,
         height,
+        *,
+        to_cuda=False,
     ):
-        """Extract one tile position for the whole batch and process it."""
+        """Extract one tile position across the batch of PIL canvases and process it."""
         tx, ty = all_tiles[tile_id]
-        tile_batch, x1, y1, ew, eh = self.extract_batch_tile_with_padding(
-            upscaled_image, tx, ty, tile_width, tile_height, padding, force_uniform_tiles
+        tile_batch, x1, y1, ew, eh = self.extract_batch_tile_from_images(
+            source_images, tx, ty, tile_width, tile_height, padding, force_uniform_tiles, to_cuda=to_cuda
         )
         region = (x1, y1, x1 + ew, y1 + eh)
         processed_batch = self.process_tiles_batch(
@@ -148,11 +150,8 @@ class StaticModeMixin:
         height,
     ):
         """Process one tile_id across the batch and blend into result_images."""
-        source_batch = torch.cat([pil_to_tensor(img) for img in result_images], dim=0)
-        if upscaled_image.is_cuda:
-            source_batch = source_batch.cuda()
         processed_batch, x1, y1, ew, eh = self._extract_and_process_tile(
-            source_batch,
+            result_images,
             tile_id,
             all_tiles,
             tile_width,
@@ -172,6 +171,7 @@ class StaticModeMixin:
             tiled_decode,
             width,
             height,
+            to_cuda=upscaled_image.is_cuda,
         )
         tile_mask = tile_masks[tile_id]
         out_bs = processed_batch.shape[0] if hasattr(processed_batch, "shape") else batch_size
@@ -240,11 +240,8 @@ class StaticModeMixin:
             debug_log(f"Worker[{worker_id[:8]}] - Assigned tile_id {tile_idx}")
             processed_count += batch_size
             tile_id = tile_idx
-            source_batch = torch.cat([pil_to_tensor(img) for img in working_images], dim=0)
-            if upscaled_image.is_cuda:
-                source_batch = source_batch.cuda()
             processed_batch, x1, y1, ew, eh = self._extract_and_process_tile(
-                source_batch,
+                working_images,
                 tile_id,
                 all_tiles,
                 tile_width,
@@ -264,6 +261,7 @@ class StaticModeMixin:
                 tiled_decode,
                 width,
                 height,
+                to_cuda=upscaled_image.is_cuda,
             )
             # Queue results
             for b in range(batch_size):

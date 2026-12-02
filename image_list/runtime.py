@@ -47,6 +47,8 @@ MAX_ITEMS = 4096
 SUBMISSION_TIMEOUT_SECONDS = 190.0
 SUBMISSION_CANCEL_GRACE_SECONDS = 1.0
 CLEANUP_TIMEOUT_SECONDS = 16.0
+# Whole media sync (worker checks + uploads) before dispatching an item.
+MEDIA_SYNC_TIMEOUT_SECONDS = 60.0
 _ALLOWED_FLOAT_DTYPES = {"float16", "bfloat16", "float32", "float64"}
 _VALUE_KINDS = {"TENSOR", "STRING", "INT", "FLOAT", "BOOLEAN"}
 
@@ -1229,7 +1231,10 @@ async def _run_image_list_slots(state, config, workers, region, controller, *, i
                 if separator:
                     worker_prompt = convert_paths_for_platform(worker_prompt, separator)
             from ..api.orchestration.media_sync import sync_worker_media
-            await asyncio.wait_for(sync_worker_media(worker, worker_prompt), timeout=60)
+            await asyncio.wait_for(
+                sync_worker_media(worker, worker_prompt, budget_seconds=MEDIA_SYNC_TIMEOUT_SECONDS),
+                timeout=MEDIA_SYNC_TIMEOUT_SECONDS,
+            )
             prepared_worker_prompts[worker_id] = worker_prompt
         # Reuse legacy media rewrites, never assignment identity or a mutable
         # submitted graph. Keeping this template legacy also permits a worker to

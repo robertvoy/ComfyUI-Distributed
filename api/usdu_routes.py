@@ -13,6 +13,12 @@ from ..utils.logging import debug_log
 from ..utils.network import handle_api_error
 
 
+def _decode_full_image_sync(file_field):
+    """Read and decode one submitted dynamic-mode image (threadpool)."""
+    with Image.open(io.BytesIO(file_field.file.read())) as img:
+        return img.convert("RGB")
+
+
 @server.PromptServer.instance.routes.post("/distributed/heartbeat")
 async def heartbeat_endpoint(request):
     try:
@@ -73,7 +79,8 @@ async def submit_tiles_endpoint(request):
                     return web.json_response({"status": "success"})
 
         try:
-            tiles = _parse_tiles_from_form(data)
+            # PNG decode of a whole chunk of tiles must not block the server loop.
+            tiles = await asyncio.get_running_loop().run_in_executor(None, _parse_tiles_from_form, data)
         except ValueError as e:
             return await handle_api_error(request, str(e), 400)
 
@@ -126,8 +133,10 @@ async def submit_image_endpoint(request):
         # Handle image submission
         if 'full_image' in data and 'image_idx' in data:
             image_idx = int(data.get('image_idx'))
-            img_data = data['full_image'].file.read()
-            img = Image.open(io.BytesIO(img_data)).convert("RGB")
+            # Full upscaled frames are large; decode them off the server loop.
+            img = await asyncio.get_running_loop().run_in_executor(
+                None, _decode_full_image_sync, data['full_image']
+            )
 
             debug_log(f"Received full image {image_idx} from worker {worker_id}")
 
@@ -192,7 +201,10 @@ async def request_image_endpoint(request):
                     return await handle_api_error(request, "Invalid job configuration", 400)
 
                 try:
-                    task_idx = await asyncio.wait_for(pending_queue.get(), timeout=0.1)
+                    # Never wait here: requeues need this same lock to put tasks,
+                    # so a timed wait only stalled heartbeats, tile submissions and
+                    # the master's own drain for 100 ms per empty poll.
+                    task_idx = pending_queue.get_nowait()
                     job_data.assigned_to_workers.setdefault(worker_id, []).append(task_idx)
                     job_data.worker_status[worker_id] = time.time()
                     remaining = pending_queue.qsize()
@@ -206,7 +218,7 @@ async def request_image_endpoint(request):
                         "estimated_remaining": remaining,
                         "batched_static": job_data.batched_static,
                     })
-                except asyncio.TimeoutError:
+                except asyncio.QueueEmpty:
                     if mode == 'dynamic':
                         return web.json_response({"image_idx": None})
                     return web.json_response({"tile_idx": None})

@@ -172,8 +172,8 @@ class _FakeStaticWorker(static_mode.StaticModeMixin):
             }
         )
 
-    def _extract_and_process_tile(self, upscaled_image, *_args, **_kwargs):
-        batch_size = upscaled_image.shape[0]
+    def _extract_and_process_tile(self, source_images, *_args, **_kwargs):
+        batch_size = len(source_images)
         processed_batch = torch.zeros((batch_size, 2, 2, 3), dtype=torch.float32)
         return processed_batch, 0, 0, 2, 2
 

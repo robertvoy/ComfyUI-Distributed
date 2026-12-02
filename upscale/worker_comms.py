@@ -8,6 +8,53 @@ from ..utils.usdu_managment import MAX_PAYLOAD_SIZE, _send_heartbeat_to_master
 from ..utils.image import tensor_to_pil
 
 
+def _encode_tiles_sync(processed_tiles):
+    """PNG-encode processed tiles with their blend metadata (runs in an executor)."""
+    encoded = []
+    for tile_data in processed_tiles:
+        img = tensor_to_pil(tile_data['tile'], 0)
+        bio = io.BytesIO()
+        # Keep compression low to balance speed and size; adjust if needed
+        img.save(bio, format='PNG', compress_level=0)
+        encoded.append({
+            'bytes': bio.getvalue(),
+            'meta': {
+                'tile_idx': tile_data['tile_idx'],
+                'x': tile_data['x'],
+                'y': tile_data['y'],
+                'extracted_width': tile_data['extracted_width'],
+                'extracted_height': tile_data['extracted_height'],
+                **({'batch_idx': tile_data['batch_idx']} if 'batch_idx' in tile_data else {}),
+                **({'global_idx': tile_data['global_idx']} if 'global_idx' in tile_data else {}),
+            }
+        })
+    return encoded
+
+
+async def _post_form_with_retry(url, build_form, description, max_retries=5):
+    """POST a multipart form, retrying with backoff.
+
+    ``build_form`` is called once per attempt: aiohttp before 3.12 refuses to
+    send a FormData twice ("Form data has been processed already"), so reusing
+    one form made every retry fail without reaching the master.
+    """
+    retry_delay = 0.5
+    for attempt in range(max_retries):
+        try:
+            session = await get_client_session()
+            async with session.post(url, data=build_form()) as response:
+                response.raise_for_status()
+                return
+        except Exception as e:
+            if attempt < max_retries - 1:
+                debug_log(f"Retry {attempt + 1}/{max_retries} for {description} after error: {e}")
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 5.0)
+            else:
+                log(f"UltimateSDUpscale Worker - Failed to send {description} after {max_retries} attempts: {e}")
+                raise
+
+
 class WorkerCommsMixin:
     async def _send_heartbeat_to_master(self, multi_job_id, master_url, worker_id):
         """Proxy heartbeat helper used by worker processing mixins."""
@@ -24,86 +71,45 @@ class WorkerCommsMixin:
         total_tiles = len(processed_tiles)
         debug_log(f"Worker[{worker_id[:8]}] - Preparing to send {total_tiles} tiles (size-aware chunks)")
 
-        # Prepare encoded images and sizes to enable size-aware chunking
-        encoded = []
-        for idx, tile_data in enumerate(processed_tiles):
-            img = tensor_to_pil(tile_data['tile'], 0)
-            bio = io.BytesIO()
-            # Keep compression low to balance speed and size; adjust if needed
-            img.save(bio, format='PNG', compress_level=0)
-            raw = bio.getvalue()
-            encoded.append({
-                'bytes': raw,
-                'meta': {
-                    'tile_idx': tile_data['tile_idx'],
-                    'x': tile_data['x'],
-                    'y': tile_data['y'],
-                    'extracted_width': tile_data['extracted_width'],
-                    'extracted_height': tile_data['extracted_height'],
-                    **({'batch_idx': tile_data['batch_idx']} if 'batch_idx' in tile_data else {}),
-                    **({'global_idx': tile_data['global_idx']} if 'global_idx' in tile_data else {}),
-                }
-            })
+        # Prepare encoded images and sizes to enable size-aware chunking. This
+        # coroutine runs on the server loop, so encode in the executor.
+        encoded = await asyncio.get_running_loop().run_in_executor(None, _encode_tiles_sync, processed_tiles)
 
         # Size-aware chunking
         max_bytes = int(MAX_PAYLOAD_SIZE) - (1024 * 1024)  # 1MB headroom
+        url = f"{master_url}/distributed/submit_tiles"
         i = 0
         chunk_index = 0
         while i < total_tiles:
-            data = aiohttp.FormData()
-            data.add_field('multi_job_id', multi_job_id)
-            data.add_field('worker_id', str(worker_id))
-            data.add_field('padding', str(padding))
-
-            metadata = []
             used = 0
             j = i
             while j < total_tiles:
-                img_bytes = encoded[j]['bytes']
-                meta = encoded[j]['meta']
                 # Rough overhead for fields + JSON
-                overhead = 1024
-                if used + len(img_bytes) + overhead > max_bytes and j > i:
+                size = len(encoded[j]['bytes']) + 1024
+                if used + size > max_bytes and j > i:
                     break
-                # Accept this tile in this chunk
-                metadata.append(meta)
-                data.add_field(f'tile_{j - i}', io.BytesIO(img_bytes), filename=f'tile_{j}.png', content_type='image/png')
-                used += len(img_bytes) + overhead
-                j += 1
+                used += size
+                j += 1  # always at least one tile per chunk, even if oversized
 
-            # Ensure at least one tile per chunk
-            if j == i:
-                # Single oversized tile, send anyway
-                meta = encoded[j]['meta']
-                metadata.append(meta)
-                data.add_field('tile_0', io.BytesIO(encoded[j]['bytes']), filename=f'tile_{j}.png', content_type='image/png')
-                j += 1
+            chunk = encoded[i:j]
+            is_last = bool(is_final_flush and j >= total_tiles)
 
-            chunk_size = j - i
-            is_chunk_last = (j >= total_tiles)
-            data.add_field('is_last', str(bool(is_final_flush and is_chunk_last)))
-            data.add_field('batch_size', str(chunk_size))
-            data.add_field('tiles_metadata', json.dumps(metadata), content_type='application/json')
+            def build_form(chunk=chunk, first=i, is_last=is_last):
+                data = aiohttp.FormData()
+                data.add_field('multi_job_id', multi_job_id)
+                data.add_field('worker_id', str(worker_id))
+                data.add_field('padding', str(padding))
+                for offset, item in enumerate(chunk):
+                    data.add_field(f'tile_{offset}', item['bytes'],
+                                   filename=f'tile_{first + offset}.png', content_type='image/png')
+                data.add_field('is_last', str(is_last))
+                data.add_field('batch_size', str(len(chunk)))
+                data.add_field('tiles_metadata', json.dumps([item['meta'] for item in chunk]),
+                               content_type='application/json')
+                return data
 
-            # Retry logic with exponential backoff
-            max_retries = 5
-            retry_delay = 0.5
-            for attempt in range(max_retries):
-                try:
-                    session = await get_client_session()
-                    url = f"{master_url}/distributed/submit_tiles"
-                    async with session.post(url, data=data) as response:
-                        response.raise_for_status()
-                        break
-                except Exception as e:
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(retry_delay)
-                        retry_delay = min(retry_delay * 2, 5.0)
-                    else:
-                        log(f"UltimateSDUpscale Worker - Failed to send chunk {chunk_index} after {max_retries} attempts: {e}")
-                        raise
-
-            debug_log(f"Worker[{worker_id[:8]}] - Sent chunk {chunk_index} ({chunk_size} tiles, ~{used/1e6:.2f} MB)")
+            await _post_form_with_retry(url, build_form, f"tile chunk {chunk_index}")
+            debug_log(f"Worker[{worker_id[:8]}] - Sent chunk {chunk_index} ({len(chunk)} tiles, ~{used/1e6:.2f} MB)")
             chunk_index += 1
             i = j
 
@@ -193,39 +199,20 @@ class WorkerCommsMixin:
         # Serialize image to PNG
         byte_io = io.BytesIO()
         image_pil.save(byte_io, format='PNG', compress_level=0)
-        byte_io.seek(0)
-        
-        # Prepare form data
-        data = aiohttp.FormData()
-        data.add_field('multi_job_id', multi_job_id)
-        data.add_field('worker_id', str(worker_id))
-        data.add_field('image_idx', str(image_idx))
-        data.add_field('is_last', str(is_last))
-        data.add_field('full_image', byte_io, filename=f'image_{image_idx}.png', 
-                      content_type='image/png')
-        
-        # Retry logic
-        max_retries = 5
-        retry_delay = 0.5
-        
-        for attempt in range(max_retries):
-            try:
-                session = await get_client_session()
-                url = f"{master_url}/distributed/submit_image"
-                
-                async with session.post(url, data=data) as response:
-                    response.raise_for_status()
-                    debug_log(f"Successfully sent image {image_idx} to master")
-                    return
-                    
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    debug_log(f"Retry {attempt + 1}/{max_retries} after error: {e}")
-                    await asyncio.sleep(retry_delay)
-                    retry_delay *= 2
-                else:
-                    log(f"Failed to send image {image_idx} after {max_retries} attempts: {e}")
-                    raise
+        png_bytes = byte_io.getvalue()
+
+        def build_form():
+            data = aiohttp.FormData()
+            data.add_field('multi_job_id', multi_job_id)
+            data.add_field('worker_id', str(worker_id))
+            data.add_field('image_idx', str(image_idx))
+            data.add_field('is_last', str(is_last))
+            data.add_field('full_image', png_bytes, filename=f'image_{image_idx}.png',
+                           content_type='image/png')
+            return data
+
+        await _post_form_with_retry(f"{master_url}/distributed/submit_image", build_form, f"image {image_idx}")
+        debug_log(f"Successfully sent image {image_idx} to master")
 
     async def _send_worker_complete_signal(self, multi_job_id, master_url, worker_id):
         """Send completion signal to master in dynamic mode."""

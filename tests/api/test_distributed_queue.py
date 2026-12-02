@@ -320,6 +320,34 @@ class JobCompleteAudioPayloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queued["audio"]["sample_rate"], 44100)
         self.assertEqual(tuple(queued["audio"]["waveform"].shape), (1, 2, 4))
 
+    async def test_job_complete_decodes_legacy_png_off_the_server_loop(self):
+        import threading
+        queue = asyncio.Queue()
+        job_routes.prompt_server.distributed_jobs_lock = asyncio.Lock()
+        job_routes.prompt_server.distributed_pending_jobs = {"job-thread": queue}
+        request = _FakeRequest(
+            {
+                "job_id": "job-thread",
+                "worker_id": "worker-1",
+                "batch_idx": 0,
+                "image": "data:image/png;base64,AAAA",
+                "is_last": True,
+            }
+        )
+        decode_threads = []
+
+        def fake_decode(_payload):
+            decode_threads.append(threading.get_ident())
+            return "tensor-data"
+
+        with patch.object(job_routes, "_decode_canonical_png_tensor", side_effect=fake_decode):
+            response = await job_routes.job_complete_endpoint(request)
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(len(decode_threads), 1)
+        self.assertNotEqual(decode_threads[0], threading.get_ident())
+        self.assertEqual((await queue.get())["tensor"], "tensor-data")
+
     async def test_job_complete_accepts_audio_without_image(self):
         queue = asyncio.Queue()
         job_routes.prompt_server.distributed_jobs_lock = asyncio.Lock()

@@ -69,8 +69,10 @@ class ResultCollectorMixin:
         timeout = float(get_worker_timeout_seconds())
         last_heartbeat_check = time.time()
         wait_started_at = time.time()
-        collected_count = 0
-        
+        # Distinct image indices first stored by this collection pass. A retried upload can
+        # deliver the same index more than once, so completion is never a count of arrivals.
+        newly_collected = set()
+
         while len(workers_done) < num_workers:
             # Check for user interruption
             if comfy.model_management.processing_interrupted():
@@ -78,8 +80,15 @@ class ResultCollectorMixin:
                 raise comfy.model_management.InterruptProcessingException()
                 
             # For dynamic mode with remaining_to_collect, check if we've collected enough
-            if mode == 'dynamic' and remaining_to_collect and collected_count >= remaining_to_collect:
-                break
+            if mode == 'dynamic' and remaining_to_collect:
+                if batch_size:
+                    # Done only when every expected index is present, including ones
+                    # collected before this pass.
+                    all_present = all(i in completed_images for i in range(batch_size))
+                else:
+                    all_present = len(newly_collected) >= remaining_to_collect
+                if all_present:
+                    break
 
             job_data_snapshot = None
             async with prompt_server.distributed_tile_jobs_lock:
@@ -131,10 +140,17 @@ class ResultCollectorMixin:
                     if 'image_idx' in result and 'image' in result:
                         image_idx = result['image_idx']
                         image_pil = result['image']
-                        completed_images[image_idx] = image_pil
-                        collected_results[image_idx] = image_pil
-                        collected_count += 1
-                        debug_log(f"UltimateSDUpscale Master - Received image {image_idx} from worker {worker_id}")
+                        if image_idx in completed_images:
+                            # Duplicate delivery (retried upload): keep the first result.
+                            debug_log(
+                                f"UltimateSDUpscale Master - Ignoring duplicate image {image_idx} "
+                                f"from worker {worker_id}"
+                            )
+                        else:
+                            completed_images[image_idx] = image_pil
+                            collected_results[image_idx] = image_pil
+                            newly_collected.add(image_idx)
+                            debug_log(f"UltimateSDUpscale Master - Received image {image_idx} from worker {worker_id}")
                 
                 if is_last:
                     workers_done.add(worker_id)

@@ -76,17 +76,12 @@ def _resolve_media_path(name):
 def _decode_image_sync(image_path):
     """Decode image/video file and compute hash in a threadpool worker."""
     import base64
-    import hashlib
 
     full_path = _resolve_media_path(image_path)
     if not os.path.exists(full_path):
         raise FileNotFoundError(image_path)
 
-    hash_md5 = hashlib.md5()
-    with open(full_path, 'rb') as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
-    file_hash = hash_md5.hexdigest()
+    file_hash = _md5_file_cached(full_path)
 
     video_extensions = {'.mp4', '.avi', '.mov', '.mkv', '.webm'}
     file_ext = os.path.splitext(full_path)[1].lower()
@@ -118,9 +113,71 @@ def _decode_image_sync(image_path):
     }
 
 
+_HASH_CHUNK_BYTES = 1024 * 1024
+_HASH_CACHE_LIMIT = 512
+# A file whose timestamps are this recent may still be written within the
+# same timestamp tick (an upload landing now), so its hash is not cached.
+_HASH_RACY_WINDOW_NS = 2_000_000_000
+_hash_cache = {}  # full_path -> (stat identity, md5)
+
+
+def _stat_identity(stat):
+    """Every stat field that changes when a file is replaced or rewritten.
+
+    st_dev/st_ino change when the path is replaced by another file. On POSIX
+    st_ctime_ns is the inode change time and moves on any content write or
+    utime. On Windows it is the creation time, so an in-place same-length
+    rewrite with a restored mtime is not visible here: see
+    _stat_tracks_content_changes.
+    """
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _stat_tracks_content_changes():
+    """True when an unchanged stat identity proves the file's bytes are unchanged.
+
+    POSIX st_ctime is the inode change time and moves on every write or utime.
+    On Windows (every Python version) st_ctime is the creation time and an
+    in-place write keeps st_ino, so a same-length rewrite with a restored
+    mtime leaves every stat field as it was: there a cached hash is never reused.
+    Evaluated on every hash so tests can model either platform.
+    """
+    return os.name != "nt"
+
+
+def _md5_file_cached(full_path):
+    """md5 of a file, reused only while the file's stat identity is unchanged.
+
+    The master checks every referenced media file on every run; re-hashing a
+    large video each time (in 4 KiB reads) could outlast the check timeout
+    and force a needless re-upload.
+    """
+    import hashlib
+
+    trusted = _stat_tracks_content_changes()
+    key = _stat_identity(os.stat(full_path))
+    cached = _hash_cache.get(full_path)
+    if trusted and cached is not None and cached[0] == key:
+        return cached[1]
+    digest = hashlib.md5()
+    with open(full_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    after = os.stat(full_path)
+    settled = time.time_ns() - max(after.st_mtime_ns, after.st_ctime_ns) > _HASH_RACY_WINDOW_NS
+    # Cache only a hash that provably describes one stable version of the file.
+    if trusted and _stat_identity(after) == key and settled:
+        if full_path not in _hash_cache and len(_hash_cache) >= _HASH_CACHE_LIMIT:
+            _hash_cache.pop(next(iter(_hash_cache)), None)
+        _hash_cache[full_path] = (key, value)
+    else:
+        _hash_cache.pop(full_path, None)
+    return value
+
+
 def _check_file_sync(filename, expected_hash):
     """Check file presence and hash in a threadpool worker."""
-    import hashlib
 
     full_path = _resolve_media_path(filename)
     if not os.path.exists(full_path):
@@ -129,11 +186,7 @@ def _check_file_sync(filename, expected_hash):
             "exists": False,
         }
 
-    hash_md5 = hashlib.md5()
-    with open(full_path, 'rb') as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
-    file_hash = hash_md5.hexdigest()
+    file_hash = _md5_file_cached(full_path)
 
     return {
         "status": "success",
@@ -180,6 +233,13 @@ def _decode_audio_payload(audio_payload):
     from ..utils.audio_payload import decode_audio_payload
 
     return decode_audio_payload(audio_payload)
+
+
+def _decode_legacy_completion_sync(image_payload, audio_payload):
+    """Decode one legacy JSON completion (threadpool)."""
+    tensor = _decode_canonical_png_tensor(image_payload) if image_payload is not None else None
+    decoded_audio = _decode_audio_payload(audio_payload) if audio_payload is not None else None
+    return tensor, decoded_audio
 
 
 @server.PromptServer.instance.routes.post("/distributed/prepare_job")
@@ -465,7 +525,10 @@ async def _job_complete_compressed(request):
     loop = asyncio.get_running_loop()
     try:
         tensors = await loop.run_in_executor(None, _decode_compressed_chunk_sync, envelope, parts)
-        decoded_audio = _decode_audio_payload(envelope.get("audio")) if envelope.get("audio") is not None else None
+        if envelope.get("audio") is not None:
+            decoded_audio = await loop.run_in_executor(None, _decode_audio_payload, envelope["audio"])
+        else:
+            decoded_audio = None
     except ValueError as exc:
         return await handle_api_error(request, exc, 400)
 
@@ -544,8 +607,16 @@ async def job_complete_endpoint(request):
             return await handle_api_error(request, errors, 400)
 
         try:
-            tensor = _decode_canonical_png_tensor(image_payload) if image_provided else None
-            decoded_audio = _decode_audio_payload(audio_payload) if audio_provided else None
+            # base64 + PNG decode of a full frame takes long enough to stall
+            # every other request (including other workers' uploads) if it
+            # runs on the server loop, as the multipart path already avoids.
+            loop = asyncio.get_running_loop()
+            tensor, decoded_audio = await loop.run_in_executor(
+                None,
+                _decode_legacy_completion_sync,
+                image_payload if image_provided else None,
+                audio_payload if audio_provided else None,
+            )
         except ValueError as exc:
             return await handle_api_error(request, exc, 400)
         multi_job_id = job_id.strip()
