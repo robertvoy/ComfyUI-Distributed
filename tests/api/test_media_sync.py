@@ -423,8 +423,9 @@ class MediaSyncSpeedTests(unittest.IsolatedAsyncioTestCase):
         import os
         from unittest.mock import patch
         path = str(self.video)
-        # Treat the just-written fixture as settled so its hash may be cached.
-        with patch.object(ms, "_HASH_RACY_WINDOW_NS", 0):
+        # Treat the just-written fixture as settled so its hash may be cached
+        # (-1, not 0: on a coarse clock the file's timestamp can equal "now").
+        with patch.object(ms, "_HASH_RACY_WINDOW_NS", -1):
             first = ms._md5_file_cached(path)
             # Unchanged file: served from cache without re-reading it.
             with patch("builtins.open", side_effect=AssertionError("file was re-read")):
