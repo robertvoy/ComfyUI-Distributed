@@ -115,11 +115,25 @@ def _decode_image_sync(image_path):
 
 _HASH_CHUNK_BYTES = 1024 * 1024
 _HASH_CACHE_LIMIT = 512
-_hash_cache = {}  # full_path -> ((size, mtime_ns), md5)
+# A file whose timestamps are this recent may still be written within the
+# same timestamp tick (an upload landing now), so its hash is not cached.
+_HASH_RACY_WINDOW_NS = 2_000_000_000
+_hash_cache = {}  # full_path -> (stat identity, md5)
+
+
+def _stat_identity(stat):
+    """Every stat field that changes when a file is replaced or rewritten.
+
+    st_dev/st_ino change when the path is replaced by another file. On POSIX
+    st_ctime_ns is the inode change time and moves on any content write or
+    utime. On Windows it is the creation time, so an in-place same-length
+    rewrite with a restored mtime is not visible here.
+    """
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _md5_file_cached(full_path):
-    """md5 of a file, recomputed only when its size or mtime changes.
+    """md5 of a file, reused only while the file's stat identity is unchanged.
 
     The master checks every referenced media file on every run; re-hashing a
     large video each time (in 4 KiB reads) could outlast the check timeout
@@ -127,8 +141,7 @@ def _md5_file_cached(full_path):
     """
     import hashlib
 
-    stat = os.stat(full_path)
-    key = (stat.st_size, stat.st_mtime_ns)
+    key = _stat_identity(os.stat(full_path))
     cached = _hash_cache.get(full_path)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -137,9 +150,15 @@ def _md5_file_cached(full_path):
         for chunk in iter(lambda: f.read(_HASH_CHUNK_BYTES), b""):
             digest.update(chunk)
     value = digest.hexdigest()
-    if len(_hash_cache) >= _HASH_CACHE_LIMIT:
-        _hash_cache.pop(next(iter(_hash_cache)), None)
-    _hash_cache[full_path] = (key, value)
+    after = os.stat(full_path)
+    settled = time.time_ns() - max(after.st_mtime_ns, after.st_ctime_ns) > _HASH_RACY_WINDOW_NS
+    # Cache only a hash that provably describes one stable version of the file.
+    if _stat_identity(after) == key and settled:
+        if full_path not in _hash_cache and len(_hash_cache) >= _HASH_CACHE_LIMIT:
+            _hash_cache.pop(next(iter(_hash_cache)), None)
+        _hash_cache[full_path] = (key, value)
+    else:
+        _hash_cache.pop(full_path, None)
     return value
 
 
