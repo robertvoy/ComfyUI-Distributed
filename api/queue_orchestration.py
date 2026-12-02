@@ -639,7 +639,13 @@ async def orchestrate_distributed_execution(
             if wait_for_free_participant:
                 # Waiting runs are dispatched later, so every direct candidate must be able to take one.
                 direct = [w for w in active_workers if needs_ws_check(w)]
-                reachable = await asyncio.gather(*[worker_ws_is_active(w) for w in direct])
+                probe_semaphore = asyncio.Semaphore(worker_probe_concurrency)
+
+                async def probe_ws(worker):
+                    async with probe_semaphore:
+                        return await worker_ws_is_active(worker)
+
+                reachable = await asyncio.gather(*[probe_ws(w) for w in direct])
                 unreachable = [w for w, ok in zip(direct, reachable) if not ok]
                 if unreachable:
                     drop_candidates(unreachable)

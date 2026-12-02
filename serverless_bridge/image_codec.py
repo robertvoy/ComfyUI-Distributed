@@ -237,6 +237,30 @@ def _encode_video(frames, fmt, quality, height, width, limit):
         raise ValueError("IMAGE software video encode failed (codec, dimensions or byte limit)") from None
 
 
+def _encode_preflight(shape, itemsize, fmt, limit):
+    """The size/shape checks encode_image (and the worker's decode_image) apply."""
+    codec._tensor_size("IMAGE", shape, itemsize, limit)
+    alpha_size = shape[0] * shape[1] * shape[2] * itemsize if shape[-1] == 4 else 0
+    return _shape_budget(shape, fmt, limit, itemsize, alpha_size)
+
+
+def can_encode_image(shape, itemsize, transfer_format, max_bytes=MAX_PAYLOAD_BYTES):
+    """True when encode_image would pass its limit checks for a tensor of this shape.
+
+    Lets callers choose another transport instead of hitting the codec's
+    ValueError. The worker's decode_image runs the same budget, so an input
+    accepted here also decodes there.
+    """
+    try:
+        fmt, _ = validate_options(transfer_format, DEFAULT_QUALITY)
+        if fmt == "exact":
+            return True
+        _encode_preflight(list(shape), itemsize, fmt, codec._byte_limit(max_bytes))
+    except ValueError:
+        return False
+    return True
+
+
 def encode_image(value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFAULT_QUALITY,
                  max_bytes=MAX_PAYLOAD_BYTES):
     """Return (descriptor, bytes); reject unsupported inputs, never fall back."""
@@ -251,10 +275,9 @@ def encode_image(value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFA
     if value.dtype not in codec._DTYPE_NAMES:
         raise ValueError("Unsupported IMAGE dtype")
     shape = list(value.shape)
-    codec._tensor_size("IMAGE", shape, value.element_size(), limit)
-    alpha_size = shape[0] * shape[1] * shape[2] * value.element_size() if shape[-1] == 4 else 0
     itemsize = value.element_size()
-    ph, pw = _shape_budget(shape, fmt, limit, itemsize, alpha_size)
+    ph, pw = _encode_preflight(shape, itemsize, fmt, limit)
+    alpha_size = shape[0] * shape[1] * shape[2] * itemsize if shape[-1] == 4 else 0
     if not torch.isfinite(value).all().item():
         raise ValueError("IMAGE values must be finite")
     value = value.detach().resolve_neg()

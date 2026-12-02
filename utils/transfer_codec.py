@@ -328,6 +328,9 @@ def encode_chunks(frames, fmt, quality, max_chunk_bytes, max_frame_bytes=None):
     if total == 0:
         return
     height, width = int(frames.shape[1]), int(frames.shape[2])
+    # Source channel count: WebP drops an all-opaque alpha plane, so the decoder
+    # needs this to restore it. Older masters ignore the extra envelope key.
+    channels = int(frames.shape[3]) if frames.ndim == 4 else 3
     max_chunk_bytes = max(1, int(max_chunk_bytes))
     max_frame_bytes = max_chunk_bytes if max_frame_bytes is None else max(max_chunk_bytes, int(max_frame_bytes))
 
@@ -338,6 +341,7 @@ def encode_chunks(frames, fmt, quality, max_chunk_bytes, max_frame_bytes=None):
             "count": count,
             "width": width,
             "height": height,
+            "channels": channels,
             "parts": parts,
         }
 
@@ -399,6 +403,13 @@ def _encode_video_range(frames, start, count, fmt, quality, width, height, stop_
     return writer.close(), writer.count
 
 
+def _with_opaque_alpha(frame):
+    """Restore the alpha plane an encoder dropped because every pixel was opaque."""
+    if frame.ndim == 3 and frame.shape[-1] == 3:
+        return np.concatenate([frame, np.full(frame.shape[:2] + (1,), 255, dtype=np.uint8)], axis=-1)
+    return frame
+
+
 def decode_chunk(envelope, parts):
     """Decode one received chunk into a list of uint8 [H,W,3] (or [H,W,4] with alpha) frames."""
     fmt = normalize_format(envelope.get("format"))
@@ -412,6 +423,9 @@ def decode_chunk(envelope, parts):
     for name, value in (("count", count), ("width", width), ("height", height)):
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise TransferCodecError(f"envelope.{name}: expected positive integer")
+    channels = envelope.get("channels")
+    if channels is not None and (type(channels) is not int or channels not in (3, 4)):
+        raise TransferCodecError("envelope.channels: expected 3 or 4")
     if not parts:
         raise TransferCodecError("chunk has no media parts")
 
@@ -419,6 +433,8 @@ def decode_chunk(envelope, parts):
         if len(parts) != count:
             raise TransferCodecError(f"expected {count} image parts, got {len(parts)}")
         frames = [decode_image_frame(p) for p in parts]
+        if channels == 4:
+            frames = [_with_opaque_alpha(f) for f in frames]
     else:
         if len(parts) != 1:
             raise TransferCodecError(f"expected 1 video part, got {len(parts)}")

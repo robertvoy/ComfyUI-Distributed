@@ -434,13 +434,19 @@ def is_uint8_exact(image: Any) -> bool:
     levels = torch.round(cpu * 255.0)
     if bool((levels < 0).any()) or bool((levels > 255).any()):
         return False
-    return bool(torch.equal(levels.to(torch.uint8).to(torch.float32) / 255.0, cpu))
+    # Compare bit patterns: torch.equal treats -0.0 and +0.0 as equal, but the
+    # round trip would change the float bits (and so the item's content identity).
+    round_trip = levels.to(torch.uint8).to(torch.float32) / 255.0
+    return bool(torch.equal(round_trip.contiguous().view(torch.int32), cpu.contiguous().view(torch.int32)))
 
 
 def _encode_input_image(image: Any, image_format: str | None) -> dict[str, Any] | None:
     """Encode a Start image: lossless PNG when the worker accepts it and the pixels allow, else float32."""
     if (image_format == "png" and image is not None and image.ndim == 4 and image.shape[0] == 1
-            and image.shape[-1] in (3, 4) and is_uint8_exact(image)):
+            and image.shape[-1] in (3, 4)
+            and _image_codec().can_encode_image(
+                list(image.shape), image.element_size(), "png", MAX_PAYLOAD_BYTES)
+            and is_uint8_exact(image)):
         descriptor, raw = _image_codec().encode_image(
             image.detach().to("cpu").contiguous(), transfer_format="png",
             transfer_quality=DEFAULT_QUALITY, max_bytes=MAX_PAYLOAD_BYTES,
