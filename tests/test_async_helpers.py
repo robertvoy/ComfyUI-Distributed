@@ -155,6 +155,41 @@ class QueuePromptPayloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prompt_id, "run-1")
         self.assertEqual([item[1] for item in prompt_server.prompt_queue.items], ["run-1"])
 
+    async def test_prepared_prompt_is_not_hooked_or_validated_again_when_queued(self):
+        module, prompt_server = _load_async_helpers_module()
+        calls = {"validate": 0, "hooks": 0}
+
+        async def counting_validate(prompt_id, prompt, partial_execution_targets):
+            calls["validate"] += 1
+            return (True, None, ["9"], {})
+
+        original_hook = prompt_server.trigger_on_prompt
+
+        def counting_hook(payload):
+            calls["hooks"] += 1
+            return original_hook(payload)
+
+        module.execution.validate_prompt = counting_validate
+        prompt_server.trigger_on_prompt = counting_hook
+        graph = {"9": {"class_type": "SaveImage", "inputs": {}}}
+        prepared = await module.prepare_prompt_payload(graph, prompt_id="run-2")
+        self.assertEqual(prompt_server.prompt_queue.items, [])  # preparing queues nothing
+        prompt_id = await module.queue_prompt_payload(graph, None, "client", prepared=prepared)
+        self.assertEqual(prompt_id, "run-2")
+        self.assertEqual(calls, {"validate": 1, "hooks": 1})
+        self.assertEqual([item[1] for item in prompt_server.prompt_queue.items], ["run-2"])
+
+    async def test_prepare_raises_validation_errors_without_queueing(self):
+        module, prompt_server = _load_async_helpers_module()
+
+        async def failing_validate(prompt_id, prompt, partial_execution_targets):
+            return (False, {"type": "missing_model", "message": "no such model"}, [], {})
+
+        module.execution.validate_prompt = failing_validate
+        with self.assertRaises(module.PromptValidationError):
+            await module.prepare_prompt_payload({"9": {"class_type": "SaveImage", "inputs": {}}})
+        self.assertEqual(prompt_server.prompt_queue.items, [])
+
     async def test_queue_prompt_payload_includes_create_time_and_client_metadata(self):
         result = await async_helpers.queue_prompt_payload(
             {"1": {"class_type": "Node"}},

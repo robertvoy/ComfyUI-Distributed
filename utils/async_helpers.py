@@ -125,25 +125,25 @@ def validate_execution_targets(prompt, targets):
     return list(targets)
 
 
-async def queue_prompt_payload(
-    prompt_obj,
-    workflow_meta=None,
-    client_id=None,
-    include_queue_metadata=False,
-    *,
-    partial_execution_targets=None,
-    prompt_id=None,
-    insert_if=None,
-):
-    """Validate and queue a prompt, preserving any explicitly requested roots.
+class PreparedPrompt:
+    """A prompt that has run the ``on_prompt`` hooks and passed validation."""
 
-    ``prompt_id`` lets a caller re-queue a prompt under an id it already
-    handed out (the load-balance dispatcher swaps a waiting prompt for its
-    delegate form without changing the id clients track).
+    __slots__ = ("prompt", "prompt_id", "targets", "valid")
 
-    ``insert_if`` is checked under the queue mutex right before insertion,
-    after validation has yielded to the event loop; when it returns false
-    the prompt is not queued and ``QueueInsertionCancelled`` is raised.
+    def __init__(self, prompt, prompt_id, targets, valid):
+        self.prompt = prompt
+        self.prompt_id = prompt_id
+        self.targets = targets
+        self.valid = valid
+
+
+async def prepare_prompt_payload(prompt_obj, *, partial_execution_targets=None, prompt_id=None):
+    """Run the prompt hooks and validate, without queueing anything.
+
+    Orchestration calls this before dispatching any worker so a master-side
+    validation error fails the run before it costs worker GPU time, then
+    passes the result to ``queue_prompt_payload(prepared=...)`` so the hooks
+    and validation are not repeated.
     """
     targets = (validate_execution_targets(prompt_obj, partial_execution_targets)
                if partial_execution_targets is not None else None)
@@ -178,6 +178,37 @@ async def queue_prompt_payload(
                 "details": "Refusing to queue a subset or additional output roots",
                 "extra_info": {"requested_targets": targets},
             }, node_errors)
+    return PreparedPrompt(prompt, prompt_id, targets, valid)
+
+
+async def queue_prompt_payload(
+    prompt_obj,
+    workflow_meta=None,
+    client_id=None,
+    include_queue_metadata=False,
+    *,
+    partial_execution_targets=None,
+    prompt_id=None,
+    insert_if=None,
+    prepared=None,
+):
+    """Validate and queue a prompt, preserving any explicitly requested roots.
+
+    ``prompt_id`` lets a caller re-queue a prompt under an id it already
+    handed out (the load-balance dispatcher swaps a waiting prompt for its
+    delegate form without changing the id clients track).
+
+    ``insert_if`` is checked under the queue mutex right before insertion,
+    after validation has yielded to the event loop; when it returns false
+    the prompt is not queued and ``QueueInsertionCancelled`` is raised.
+
+    ``prepared`` is the result of ``prepare_prompt_payload``; the hooks and
+    validation already ran, so only the insertion happens here.
+    """
+    if prepared is None:
+        prepared = await prepare_prompt_payload(
+            prompt_obj, partial_execution_targets=partial_execution_targets, prompt_id=prompt_id)
+    prompt, prompt_id, valid = prepared.prompt, prepared.prompt_id, prepared.valid
 
     extra_data = {"create_time": int(time.time() * 1000)}
     if workflow_meta:

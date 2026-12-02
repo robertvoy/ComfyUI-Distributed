@@ -5,6 +5,7 @@ are replaced. Tensor/audio codecs, multipart bodies and aiohttp are real; no
 running ComfyUI service, GPU, provider or external network access is required.
 """
 import asyncio
+import time
 import threading
 from contextlib import asynccontextmanager
 import importlib
@@ -577,3 +578,127 @@ def test_legacy_png_frames_arrive_in_order_with_out_of_range_values_saturated(tr
             assert threading.get_ident() not in encode_threads
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fmt", ["png", "jpeg"])
+def test_compressed_sender_keeps_alpha_only_for_formats_that_carry_it(transport, monkeypatch, fmt):
+    images = torch.rand(3, 8, 10, 4)
+
+    async def scenario():
+        async with endpoint(transport, monkeypatch) as ctx:
+            await send(ctx, images, fmt=fmt)
+            received = torch.cat([item["tensor"] for item in queued_items(ctx.queue)])
+            assert received.shape[-1] == (4 if fmt == "png" else 3)
+            if fmt == "png":
+                expected = (images.clamp(0, 1) * 255).to(torch.uint8).float() / 255
+                assert torch.equal(received, expected)
+
+    asyncio.run(scenario())
+
+
+# --- audio merging -----------------------------------------------------------
+
+def _tone(rate, seconds=1.0, channels=2, batch=1, value=0.5):
+    return {"waveform": torch.full((batch, channels, int(rate * seconds)), value), "sample_rate": rate}
+
+
+def test_audio_at_another_rate_is_resampled_to_the_masters_rate(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(_tone(44100), {"w1": _tone(22050)}, empty, ["w1"])
+    assert combined["sample_rate"] == 44100
+    # 1 s at 44.1 kHz plus 1 s at 22.05 kHz must be 2 s at 44.1 kHz, not 1.5 s.
+    assert combined["waveform"].shape[-1] == 88200
+    # torchaudio's sinc resampler (used when installed) rings for a few samples
+    # at each end of a clip; the linear fallback does not. Check the interior.
+    edge = 64
+    worker_part = combined["waveform"][..., 44100 + edge:-edge]
+    assert torch.allclose(worker_part, torch.full_like(worker_part, 0.5), atol=1e-2)
+
+
+def test_a_workers_rate_no_longer_overrides_a_masters_44100(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(_tone(44100), {"w1": _tone(48000)}, empty, ["w1"])
+    assert combined["sample_rate"] == 44100
+    assert combined["waveform"].shape[-1] == 44100 + 44100
+
+
+def test_first_participant_sets_the_rate_when_the_master_has_no_audio(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(None, {"w1": _tone(16000), "w2": _tone(8000)}, empty, ["w1", "w2"])
+    assert combined["sample_rate"] == 16000
+    assert combined["waveform"].shape[-1] == 32000
+
+
+def test_mono_pieces_join_stereo_ones_by_duplication(transport):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    combined = node._combine_audio(_tone(44100, channels=2), {"w1": _tone(44100, channels=1)}, empty, ["w1"])
+    assert combined["waveform"].shape == (1, 2, 88200)
+
+
+@pytest.mark.parametrize("master,worker", [
+    (_tone(44100, channels=2), _tone(44100, channels=6)),   # incompatible channel layouts
+    (_tone(44100, batch=1), _tone(44100, batch=2)),         # mismatched batch dimension
+])
+def test_audio_that_cannot_line_up_raises_instead_of_returning_silence(transport, master, worker):
+    node = transport.collector.DistributedCollectorNode()
+    empty = {"waveform": torch.zeros(1, 2, 1), "sample_rate": 44100}
+    with pytest.raises(ValueError, match="Cannot combine audio"):
+        node._combine_audio(master, {"w1": worker}, empty, ["w1"])
+
+
+def test_list_audio_inputs_are_resampled_to_the_first_item(transport):
+    node = transport.collector.DistributedCollectorNode()
+    merged = node._normalize_audio_input([_tone(48000), _tone(24000)])
+    assert merged["sample_rate"] == 48000
+    assert merged["waveform"].shape[-1] == 96000
+
+
+def test_timeout_probes_of_missing_workers_run_concurrently(transport, monkeypatch):
+    collector = transport.collector
+    workers = [{"id": f"w{i}"} for i in range(4)]
+    monkeypatch.setattr(collector, "load_config", lambda: {"workers": workers})
+    monkeypatch.setattr(collector, "build_worker_url", lambda worker: f"http://{worker['id']}")
+    monkeypatch.setattr(collector, "get_worker_timeout_seconds", lambda: 0.1)
+    probed = []
+
+    async def slow_probe(url, timeout=2.0):
+        probed.append(url)
+        await asyncio.sleep(0.3)  # a down worker costs its whole timeout
+        return None
+
+    monkeypatch.setattr(collector, "probe_worker", slow_probe)
+    transport.server.distributed_jobs_lock = asyncio.Lock()
+    transport.server.distributed_pending_jobs = {}
+
+    async def scenario():
+        node = collector.DistributedCollectorNode()
+        started = time.monotonic()
+        await node._collect_on_master(
+            torch.zeros(1, 4, 4, 3), None, "job-probe", json.dumps([w["id"] for w in workers]), False, "legacy_png")
+        return time.monotonic() - started
+
+    elapsed = asyncio.run(scenario())
+    assert sorted(probed) == [f"http://w{i}" for i in range(4)]
+    # One after another this would take over 1.2 s of probing alone.
+    assert elapsed < 0.9, elapsed
+
+
+def test_busy_worker_probe_extends_the_wait_and_unknown_workers_do_not(transport, monkeypatch):
+    collector = transport.collector
+    monkeypatch.setattr(collector, "build_worker_url", lambda worker: f"http://{worker['id']}")
+
+    async def probe(url, timeout=2.0):
+        return {"exec_info": {"queue_remaining": 2}} if url.endswith("busy") else None
+
+    monkeypatch.setattr(collector, "probe_worker", probe)
+    has_work = collector.DistributedCollectorNode._worker_has_queued_work
+    config = [{"id": "busy"}, {"id": "down"}]
+
+    async def scenario():
+        return [await has_work("busy", config), await has_work("down", config), await has_work("gone", config)]
+
+    assert asyncio.run(scenario()) == [True, False, False]

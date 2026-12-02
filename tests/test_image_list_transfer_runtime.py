@@ -93,8 +93,10 @@ def test_compressed_inputs_masks_and_generic_tensors_are_rejected():
         with pytest.raises(ValueError):
             rt.decode_value({**encoded["image"], "type": kind}, kind)
     item = rt.encode_item({"image": source["image"], "index": 0})
-    with pytest.raises(ValueError):
-        rt.decode_item({**item, "image": encoded["image"]})
+    # Start images may only be compressed as lossless PNG: a lossy format would change the item.
+    lossy = rt.encode_result(source, transfer_format="jpeg")
+    with pytest.raises(ValueError, match="lossless PNG"):
+        rt.decode_item({**item, "image": lossy["image"]})
     for key, kind in (("mask", "MASK"), ("text", "STRING")):
         with pytest.raises(ValueError):
             rt.decode_result({**encoded, key: {**encoded["image"], "type": kind}})
@@ -310,3 +312,84 @@ def test_runtime_initial_and_each_nonexact_assignment_preflight(reject_call, wit
             fixture.patch_modules.stop()
 
     asyncio.run(exercise())
+
+
+# --- compressed Start inputs ---------------------------------------------------
+
+def file_like_image(channels=3, height=33, width=47, seed=3):
+    """What a LoadImage node produces: uint8 pixels divided by 255."""
+    rng = torch.Generator().manual_seed(seed)
+    pixels = torch.randint(0, 256, (1, height, width, channels), generator=rng, dtype=torch.uint8)
+    return pixels.to(torch.float32) / 255.0
+
+
+def test_every_8_bit_level_is_detected_as_exact():
+    levels = (torch.arange(256, dtype=torch.float32) / 255.0).reshape(1, 16, 16, 1).expand(1, 16, 16, 3).contiguous()
+    assert rt.is_uint8_exact(levels)
+
+
+@pytest.mark.parametrize("image", [
+    torch.full((1, 4, 4, 3), 0.1234),                                   # arbitrary float
+    torch.full((1, 4, 4, 3), 1.0 + 1e-6),                               # just above range
+    torch.full((1, 4, 4, 3), -0.5),                                     # below range
+    (torch.arange(48, dtype=torch.float32) / 255.0).reshape(1, 4, 4, 3).half(),  # not float32
+])
+def test_processed_or_out_of_range_images_are_not_exact(image):
+    assert not rt.is_uint8_exact(image)
+
+
+@pytest.mark.parametrize("channels", [3, 4])
+def test_png_input_round_trips_bit_for_bit_and_is_much_smaller(channels):
+    image = file_like_image(channels)
+    raw = rt.encode_item({"image": image, "index": 2})
+    png = rt.encode_item({"image": image, "index": 2}, image_format="png")
+    assert png["image"]["encoding"] == "image-transfer-v1"
+    assert "encoding" not in raw["image"]
+    decoded = rt.decode_item(json.loads(json.dumps(png)))
+    assert decoded["image"].dtype == torch.float32
+    assert torch.equal(decoded["image"].view(torch.uint8), image.view(torch.uint8))
+    assert decoded["index"] == 2
+    assert len(png["image"]["data"]) < len(raw["image"]["data"]) / 2
+
+
+def test_processed_images_and_unsupported_workers_still_get_float32():
+    processed = torch.rand(1, 9, 11, 3)
+    assert "encoding" not in rt.encode_item({"image": processed, "index": 0}, image_format="png")["image"]
+    exact = file_like_image()
+    for fmt in (None, "jpeg", "exact"):
+        assert "encoding" not in rt.encode_item({"image": exact, "index": 0}, image_format=fmt)["image"]
+    # Raw float32 items still decode exactly as before.
+    decoded = rt.decode_item(rt.encode_item({"image": processed, "index": 0}))
+    assert torch.equal(decoded["image"], processed)
+
+
+def test_worker_capability_advertises_png_items():
+    assert rt.ITEM_IMAGE_FORMATS == ("png",)
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"item_image_formats": ["png"]}, "png"),
+    ({"item_image_formats": ["jpeg"]}, None),
+    ({"item_image_formats": "png"}, None),
+    ({}, None),   # a worker that predates the capability
+    ([], None),
+])
+def test_master_picks_the_item_format_from_the_workers_capabilities(payload, expected):
+    class Response:
+        status = 200
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): return None
+        async def json(self): return payload
+
+    session = Mock()
+    session.get = Mock(return_value=Response())
+    with patch.dict(sys.modules, {"utils.network": types.SimpleNamespace(build_worker_url=lambda *_a: "http://w/caps")}):
+        found = asyncio.run(rt._worker_item_image_format(session, {"id": "w1"}))
+    assert found == expected
+
+
+def test_master_falls_back_to_float32_when_the_capability_check_fails():
+    session = Mock()
+    session.get = Mock(side_effect=OSError("down"))
+    with patch.dict(sys.modules, {"utils.network": types.SimpleNamespace(build_worker_url=lambda *_a: "http://w/caps")}):
+        assert asyncio.run(rt._worker_item_image_format(session, {"id": "w1"})) is None

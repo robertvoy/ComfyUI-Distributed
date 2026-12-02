@@ -416,14 +416,54 @@ def encode_request_payload(payload: dict[str, Any]) -> bytes:
     return body
 
 
-def encode_item(item: dict[str, Any]) -> dict[str, Any]:
+# Image encodings a worker accepts for Start inputs besides raw float32.
+ITEM_IMAGE_FORMATS = ("png",)
+
+
+def is_uint8_exact(image: Any) -> bool:
+    """True when every value is exactly k/255 for an integer k in 0..255.
+
+    Such an image (anything loaded from an 8-bit file, with no float
+    processing since) survives 8-bit PNG transfer bit-for-bit, so it can be
+    sent at a fraction of the float32 size without changing a single value.
+    """
+    torch = _torch()
+    if not isinstance(image, torch.Tensor) or image.dtype != torch.float32 or image.numel() == 0:
+        return False
+    cpu = image.detach().to("cpu")
+    levels = torch.round(cpu * 255.0)
+    if bool((levels < 0).any()) or bool((levels > 255).any()):
+        return False
+    # Compare bit patterns: torch.equal treats -0.0 and +0.0 as equal, but the
+    # round trip would change the float bits (and so the item's content identity).
+    round_trip = levels.to(torch.uint8).to(torch.float32) / 255.0
+    return bool(torch.equal(round_trip.contiguous().view(torch.int32), cpu.contiguous().view(torch.int32)))
+
+
+def _encode_input_image(image: Any, image_format: str | None) -> dict[str, Any] | None:
+    """Encode a Start image: lossless PNG when the worker accepts it and the pixels allow, else float32."""
+    if (image_format == "png" and image is not None and image.ndim == 4 and image.shape[0] == 1
+            and image.shape[-1] in (3, 4)
+            and _image_codec().can_encode_image(
+                list(image.shape), image.element_size(), "png", MAX_PAYLOAD_BYTES)
+            and is_uint8_exact(image)):
+        descriptor, raw = _image_codec().encode_image(
+            image.detach().to("cpu").contiguous(), transfer_format="png",
+            transfer_quality=DEFAULT_QUALITY, max_bytes=MAX_PAYLOAD_BYTES,
+        )
+        return {"type": "IMAGE", "encoding": "image-transfer-v1", "descriptor": descriptor,
+                "data": base64.b64encode(raw).decode("ascii")}
+    return encode_value(image, "IMAGE")
+
+
+def encode_item(item: dict[str, Any], image_format: str | None = None) -> dict[str, Any]:
     values = item.get("values") or {}
     encoded_values = {}
     for name, value in values.items():
         if name not in VALUE_NAMES:
             raise ValueError(f"Unknown Start value slot {name!r}")
         encoded_values[name] = encode_value(value, value_kind(value, name))
-    return {"image": encode_value(item["image"], "IMAGE"),
+    return {"image": _encode_input_image(item["image"], image_format),
             "mask": encode_value(item.get("mask"), "MASK"),
             "values": encoded_values,
             "index": int(item["index"])}
@@ -435,7 +475,17 @@ def decode_item(data: Any) -> dict[str, Any]:
     index = data.get("index")
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise ValueError("item.index must be a non-negative integer")
-    image = decode_value(data.get("image"), "IMAGE")
+    image_data = data.get("image")
+    if isinstance(image_data, dict) and ("encoding" in image_data or "descriptor" in image_data):
+        # Only lossless PNG may carry a Start image; lossy or other encodings
+        # would change the item's values.
+        descriptor = image_data.get("descriptor")
+        if not isinstance(descriptor, dict) or descriptor.get("format") not in ITEM_IMAGE_FORMATS:
+            raise ValueError("Compressed item images must be lossless PNG")
+        encode_request_payload(data)  # Bound combined JSON/base64 before codec allocation.
+        image = _decode_return_image(image_data)
+    else:
+        image = decode_value(image_data, "IMAGE")
     if image is None or image.ndim != 4 or image.shape[0] != 1 or image.shape[-1] not in (3, 4):
         raise ValueError("item.image must contain exactly one RGB/RGBA image frame")
     mask = decode_value(data.get("mask"), "MASK")
@@ -902,6 +952,33 @@ def register_assignment(context_id: str, item_index: int, worker_id: str, token:
         state.expected_workers[item_index] = worker_id
 
 
+async def _worker_item_image_format(session: Any, worker: dict[str, Any]) -> str | None:
+    """The compressed Start-image format this worker accepts, or None for raw float32.
+
+    Workers that predate the capability simply do not advertise it, and any
+    failure to ask means float32, which every worker accepts.
+    """
+    import aiohttp
+    if __package__ == "image_list":
+        from utils.network import build_worker_url
+    else:
+        from ..utils.network import build_worker_url
+    try:
+        url = build_worker_url(worker, "/distributed/image-list/capabilities")
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=3)) as response:
+            if response.status != 200:
+                return None
+            capability = await response.json()
+    except Exception:
+        return None
+    formats = capability.get("item_image_formats") if isinstance(capability, dict) else None
+    if isinstance(formats, list) and all(type(fmt) is str for fmt in formats):
+        for fmt in ITEM_IMAGE_FORMATS:
+            if fmt in formats:
+                return fmt
+    return None
+
+
 def _image_codec():
     # Exact returns and inputs must not import optional media codec dependencies.
     if __package__ == "image_list":
@@ -1156,6 +1233,7 @@ async def _run_image_list_slots(state, config, workers, region, controller, *, i
     use_websocket = bool((config.get("settings", {}) or {}).get("websocket_orchestration", False))
     prepared_worker_prompts: dict[str, dict[str, Any]] = {}
     owned_uploads: dict[str, dict[str, Any]] = {}
+    item_image_formats: dict[str, str | None] = {}
     # An opaque key cannot collide with any configured direct worker ID, even
     # a worker named "master" or a separate local worker process.
     master_slot = object()
@@ -1202,7 +1280,12 @@ async def _run_image_list_slots(state, config, workers, region, controller, *, i
                 raise RuntimeError(f"Image-list worker {worker_id} unavailable before return dispatch")
         token = create_worker_task_token()
         register_assignment(context_id, index, worker_id, token)
-        item_payload = {"context_id": context_id, "item": encode_item(state.items[index])}
+        if worker_id not in item_image_formats:
+            item_image_formats[worker_id] = await _worker_item_image_format(session, worker)
+        # Float32 -> PNG (or base64) is CPU work: keep it off the server loop.
+        encoded_item = await asyncio.get_running_loop().run_in_executor(
+            None, encode_item, state.items[index], item_image_formats[worker_id])
+        item_payload = {"context_id": context_id, "item": encoded_item}
         body = encode_request_payload({"token": token, **item_payload})
         handle = {"prompt_id": None, "token": token, "index": index, "worker": worker,
                   "submission_pending": False}

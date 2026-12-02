@@ -234,3 +234,41 @@ def test_still_chunks_are_bounded():
     chunks = list(tc.encode_chunks(frames, "jpeg", 90, limit))
     assert all(sum(len(p) for p in c["parts"]) <= limit for c in chunks)
     assert sum(c["count"] for c in chunks) == 10
+
+
+# --- alpha -------------------------------------------------------------------
+
+def _rgba_batch(count=2, height=9, width=11):
+    rng = np.random.default_rng(7)
+    return torch.from_numpy(rng.integers(0, 256, (count, height, width, 4)).astype(np.float32) / 255.0)
+
+
+@pytest.mark.parametrize("fmt", ["png", "webp"])
+def test_alpha_formats_round_trip_rgba(fmt):
+    batch = _rgba_batch()
+    frames = tc.tensor_batch_to_uint8(batch, keep_alpha=fmt in tc.ALPHA_FORMATS)
+    assert frames.shape[-1] == 4
+    chunks = list(tc.encode_chunks(frames, fmt, 100, 10_000_000))
+    decoded = []
+    for chunk in chunks:
+        parts = chunk.pop("parts")
+        decoded += tc.decode_chunk(chunk, parts)
+    assert all(frame.shape[-1] == 4 for frame in decoded)
+    if fmt == "png":  # lossless: alpha survives bit-exactly, matching legacy_png
+        np.testing.assert_array_equal(np.stack(decoded), frames)
+    else:
+        assert np.stack(decoded)[..., 3].std() > 10  # alpha is present, not flattened
+
+
+def test_rgb_only_formats_drop_alpha_as_before():
+    batch = _rgba_batch()
+    assert "jpeg" not in tc.ALPHA_FORMATS and "h264" not in tc.ALPHA_FORMATS
+    assert tc.tensor_batch_to_uint8(batch, keep_alpha=False).shape[-1] == 3
+    assert tc.tensor_batch_to_uint8(batch).shape[-1] == 3  # default unchanged
+
+
+def test_opaque_png_still_decodes_as_rgb():
+    frames = tc.tensor_batch_to_uint8(_smooth_frames(1), keep_alpha=True)
+    assert frames.shape[-1] == 3
+    chunk = next(tc.encode_chunks(frames, "png", 100, 10_000_000))
+    assert tc.decode_chunk(chunk, chunk.pop("parts"))[0].shape[-1] == 3

@@ -70,13 +70,22 @@ async def worker_ws_is_active(worker):
         return False
 
 
-async def _probe_worker_active(worker, use_websocket, semaphore):
+async def _probe_worker_active(worker, use_websocket, semaphore, depth_cache=None):
     async with semaphore:
         if worker.get("type") == "serverless":
             from .serverless_runtime import get_manager
             # Authentication/configuration failures must surface, not silently skip paid work.
             status = await get_manager().health(worker)
+            if depth_cache is not None and status["ok"]:
+                depth_cache[str(worker.get("id"))] = status["queueRemaining"]
             return worker, status["ok"]
+        if depth_cache is not None:
+            # One HTTP probe answers both questions: is it reachable, and how
+            # busy is it. (A websocket connect carries no queue depth.)
+            payload = await probe_worker(build_worker_url(worker), timeout=3.0)
+            if payload is not None:
+                depth_cache[str(worker.get("id"))] = _extract_queue_remaining(payload)
+            return worker, payload is not None
         is_active = await (worker_ws_is_active(worker) if use_websocket else worker_is_active(worker))
         return worker, is_active
 
@@ -349,8 +358,14 @@ async def select_active_workers(
     delegate_master,
     trace_execution_id=None,
     probe_concurrency=8,
+    depth_cache=None,
 ):
-    """Probe workers and return (active_workers, updated_delegate_master)."""
+    """Probe workers and return (active_workers, updated_delegate_master).
+
+    With ``depth_cache`` (a dict) every worker is probed over HTTP instead of
+    ``use_websocket`` and its queue depth is recorded there by worker id, so a
+    load-balancing caller can select a worker without probing them again.
+    """
     probe_limit = parse_positive_int(probe_concurrency, 8)
     probe_semaphore = asyncio.Semaphore(probe_limit)
 
@@ -362,7 +377,7 @@ async def select_active_workers(
 
     probe_results = await asyncio.gather(
         *[
-            _probe_worker_active(worker, use_websocket, probe_semaphore)
+            _probe_worker_active(worker, use_websocket, probe_semaphore, depth_cache)
             for worker in workers
         ]
     )
@@ -419,6 +434,20 @@ async def _probe_worker_queue(worker, semaphore, probe_timeout):
         }
 
 
+async def _statuses_with_known_depths(workers, semaphore, probe_timeout, known_depths=None):
+    """Queue status per worker, probing only those without a known depth (input order kept)."""
+    known = known_depths or {}
+
+    async def status_for(worker):
+        worker_id = str(worker.get("id"))
+        if worker_id in known:
+            return {"worker": worker, "queue_remaining": known[worker_id]}
+        return await _probe_worker_queue(worker, semaphore, probe_timeout)
+
+    statuses = await asyncio.gather(*[status_for(worker) for worker in workers])
+    return [status for status in statuses if status is not None]
+
+
 def _select_idle_round_robin(statuses):
     global _least_busy_rr_index
     if not statuses:
@@ -433,20 +462,19 @@ async def select_least_busy_worker(
     trace_execution_id=None,
     probe_concurrency=8,
     probe_timeout=3.0,
+    known_depths=None,
 ):
-    """Select one worker by queue depth, round-robin among idle workers."""
+    """Select one worker by queue depth, round-robin among idle workers.
+
+    ``known_depths`` maps worker id -> queue depth already measured this run;
+    those workers are not probed again.
+    """
     if not workers:
         return None
 
     probe_limit = parse_positive_int(probe_concurrency, 8)
     probe_semaphore = asyncio.Semaphore(probe_limit)
-    statuses = await asyncio.gather(
-        *[
-            _probe_worker_queue(worker, probe_semaphore, probe_timeout)
-            for worker in workers
-        ]
-    )
-    statuses = [status for status in statuses if status is not None]
+    statuses = await _statuses_with_known_depths(workers, probe_semaphore, probe_timeout, known_depths)
     if not statuses:
         if trace_execution_id:
             trace_info(trace_execution_id, "Least-busy selection failed: no worker queue probes succeeded.")

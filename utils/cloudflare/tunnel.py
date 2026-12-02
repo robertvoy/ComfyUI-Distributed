@@ -1,6 +1,7 @@
 """Cloudflare tunnel lifecycle manager."""
 
 import asyncio
+import threading
 import os
 import shutil
 import subprocess
@@ -144,7 +145,7 @@ class CloudflareTunnelManager:
             if self.pid:
                 debug_log(f"Stopping stale cloudflared pid {self.pid} before starting a new one")
                 # Already holding the lock: use the lock-free variant (the lock is not reentrant).
-                self._stop_locked()
+                await self._stop_off_loop()
 
             binary = await asyncio.to_thread(ensure_binary)
             self.binary_path = binary
@@ -222,7 +223,7 @@ class CloudflareTunnelManager:
 
             if failure:
                 # Terminate the cloudflared this start spawned, but keep the error visible.
-                self._stop_locked()
+                await self._stop_off_loop()
                 self.last_error = failure
                 raise RuntimeError(failure)
 
@@ -250,7 +251,58 @@ class CloudflareTunnelManager:
     async def stop_tunnel(self):
         self._refuse_in_worker()
         async with self._lock:
+            # Waiting for cloudflared to exit can take seconds (terminate, then
+            # kill after a timeout); do it off the server's event loop.
+            return await self._stop_off_loop()
+
+    async def _stop_off_loop(self):
+        """``_stop_locked`` in a worker thread; the caller holds ``self._lock``.
+
+        The thread is shielded and awaited until it finishes, however many
+        times this task is cancelled meanwhile, so the caller cannot release
+        the lock while the stop is still mutating state. A cancellation is
+        re-raised once the stop is done (the cancel count is left as it is,
+        so ``asyncio.timeout``/``wait_for`` still see it). If no thread can
+        be started (interpreter shutdown, when the atexit cleanup calls
+        this) the stop runs inline, as it always did.
+        """
+        started = threading.Event()
+
+        def run():
+            started.set()
             return self._stop_locked()
+
+        try:
+            task = asyncio.ensure_future(asyncio.to_thread(run))
+        except RuntimeError:
+            return self._stop_locked()
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError as exc:
+                if not task.done():
+                    cancelled = exc  # our caller was cancelled: keep waiting
+                elif not task.cancelled():
+                    cancelled = exc  # cancelled just as the thread finished
+            except Exception:
+                pass  # the outcome is read from the task below
+        try:
+            try:
+                result = task.result()
+            except RuntimeError:
+                if started.is_set():
+                    raise  # the stop itself failed
+                result = self._stop_locked()  # to_thread could not start a thread
+        except Exception as exc:
+            if cancelled is None:
+                raise
+            # The caller's cancellation wins; keep the stop failure visible.
+            debug_log(f"Tunnel stop failed while its caller was cancelled: {exc!r}")
+            raise cancelled from exc
+        if cancelled is not None:
+            raise cancelled
+        return result
 
     def _stop_locked(self):
         """Stop the tunnel; the caller must hold ``self._lock`` (or own the manager exclusively)."""

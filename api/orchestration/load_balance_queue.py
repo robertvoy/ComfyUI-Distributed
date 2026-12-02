@@ -87,12 +87,21 @@ def _worker_key(worker):
     return str(worker.get("id"))
 
 
-async def probe_worker_queues(workers, probe_concurrency=8, probe_timeout=3.0):
-    """Return ``[{"worker", "queue_remaining"}]`` for every worker that answered."""
+async def probe_worker_queues(workers, probe_concurrency=8, probe_timeout=3.0, known_depths=None):
+    """Return ``[{"worker", "queue_remaining"}]`` for every worker that answered.
+
+    Workers in ``known_depths`` (id -> depth measured moments ago) are not probed.
+    """
     semaphore = asyncio.Semaphore(max(1, int(probe_concurrency or 1)))
-    statuses = await asyncio.gather(
-        *[_probe_worker_queue(worker, semaphore, probe_timeout) for worker in workers]
-    )
+    known = known_depths or {}
+
+    async def status_for(worker):
+        worker_id = _worker_key(worker)
+        if worker_id in known:
+            return {"worker": worker, "queue_remaining": known[worker_id]}
+        return await _probe_worker_queue(worker, semaphore, probe_timeout)
+
+    statuses = await asyncio.gather(*[status_for(worker) for worker in workers])
     return [status for status in statuses if status is not None]
 
 
@@ -204,7 +213,8 @@ async def fetch_worker_job_state(worker, job_ids, timeout=5.0):
     return await WorkerSnapshot(worker, timeout).job_state(job_ids)
 
 
-async def select_idle_worker(workers, trace_execution_id=None, probe_concurrency=8, probe_timeout=3.0):
+async def select_idle_worker(workers, trace_execution_id=None, probe_concurrency=8, probe_timeout=3.0,
+                             known_depths=None):
     """Pick one idle participant, round-robin; ``(None, probed)`` when all are busy.
 
     ``probed`` is how many participants answered the probe, so a caller can
@@ -212,7 +222,7 @@ async def select_idle_worker(workers, trace_execution_id=None, probe_concurrency
     """
     if not workers:
         return None, 0
-    statuses = await probe_worker_queues(workers, probe_concurrency, probe_timeout)
+    statuses = await probe_worker_queues(workers, probe_concurrency, probe_timeout, known_depths)
     idle = [status for status in statuses if status["queue_remaining"] == 0]
     if not idle:
         if trace_execution_id:

@@ -76,8 +76,48 @@ function updateServerlessStatusMessage(workerId, status) {
     messageElement.title = status?.message || "";
 }
 
+function isDocumentHidden() {
+    return typeof document !== "undefined" && document.hidden === true;
+}
+
+/**
+ * Pause status polling while the tab is hidden and resume it, with an
+ * immediate check, when it becomes visible again. Returns a disposer.
+ */
+export function installVisibilityPolling(extension) {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") {
+        return () => {};
+    }
+    const onVisibilityChange = () => {
+        if (isDocumentHidden()) {
+            // Drop the pending check, so returning to the tab refreshes at
+            // once instead of waiting for a timer scheduled before it hid.
+            if (extension.statusCheckTimeout) {
+                clearTimeout(extension.statusCheckTimeout);
+                extension.statusCheckTimeout = null;
+            }
+            return;
+        }
+        if (!extension.panelElement) {
+            return;
+        }
+        // A pending timer (or a running check) already continues the loop.
+        if (!extension.statusCheckTimeout && !_statusCheckRunning) {
+            checkAllWorkerStatuses(extension);
+        }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+}
+
 export async function checkAllWorkerStatuses(extension) {
     if (_statusCheckRunning || !extension.panelElement) {
+        return;
+    }
+    if (isDocumentHidden()) {
+        // Nobody is looking: probe nothing and leave no timer, so a hidden
+        // tab stops issuing a request per worker every second.
+        extension.statusCheckTimeout = null;
         return;
     }
     _statusCheckRunning = true;
@@ -110,8 +150,10 @@ export async function checkAllWorkerStatuses(extension) {
         nextInterval = isActive ? 1000 : 5000;
     } finally {
         _statusCheckRunning = false;
-        if (extension.panelElement) {
+        if (extension.panelElement && !isDocumentHidden()) {
             extension.statusCheckTimeout = setTimeout(() => checkAllWorkerStatuses(extension), nextInterval);
+        } else {
+            extension.statusCheckTimeout = null;
         }
     }
 }
