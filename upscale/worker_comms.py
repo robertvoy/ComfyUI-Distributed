@@ -133,12 +133,16 @@ class WorkerCommsMixin:
         master_url,
         worker_id,
         endpoint="/distributed/request_image",
+        image_shape=None,
     ):
         """Request one work item from master with retry/backoff and total timeout."""
         max_retries = 10
         retry_delay = 0.5
         start_time = time.monotonic()
         url = f"{master_url}{endpoint}"
+        payload = {'worker_id': str(worker_id), 'multi_job_id': multi_job_id}
+        if image_shape:
+            payload['image_shape'] = list(image_shape)
 
         for attempt in range(max_retries):
             if time.monotonic() - start_time > 30:
@@ -147,10 +151,7 @@ class WorkerCommsMixin:
 
             try:
                 session = await get_client_session()
-                async with session.post(url, json={
-                    'worker_id': str(worker_id),
-                    'multi_job_id': multi_job_id
-                }) as response:
+                async with session.post(url, json=payload) as response:
                     if response.status == 200:
                         return await response.json()
                     if response.status == 404:
@@ -183,11 +184,15 @@ class WorkerCommsMixin:
         estimated_remaining = data.get('estimated_remaining', 0)
         return image_idx, estimated_remaining
 
-    async def _request_tile_from_master(self, multi_job_id, master_url, worker_id):
+    async def _request_tile_from_master(self, multi_job_id, master_url, worker_id, image_shape=None):
         """Request a tile index to process from master in static mode (reusing dynamic infrastructure)."""
-        data = await self._request_work_item_from_master(multi_job_id, master_url, worker_id)
+        data = await self._request_work_item_from_master(
+            multi_job_id, master_url, worker_id, image_shape=image_shape
+        )
         if not data:
             return None, 0, False
+        if data.get('refused'):
+            log(f"USDU Dist Worker[{worker_id[:8]}]: Master gives this worker no tiles: {data['refused']}")
         tile_idx = data.get('tile_idx')
         estimated_remaining = data.get('estimated_remaining', 0)
         batched_static = data.get('batched_static', False)

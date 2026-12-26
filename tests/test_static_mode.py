@@ -136,6 +136,7 @@ class _FakeStaticWorker(static_mode.StaticModeMixin):
     def __init__(self):
         self.sent_batches = []
         self.request_calls = 0
+        self.requested_shapes = []
         self.heartbeat_calls = 0
         self.job_ready = True
         self.tile_sequence = [(0, 0, True), (None, 0, True)]
@@ -149,8 +150,9 @@ class _FakeStaticWorker(static_mode.StaticModeMixin):
     def _poll_job_ready(self, *_args, **_kwargs):
         return self.job_ready
 
-    async def _request_tile_from_master(self, *_args, **_kwargs):
+    async def _request_tile_from_master(self, *_args, image_shape=None, **_kwargs):
         self.request_calls += 1
+        self.requested_shapes.append(image_shape)
         return self.tile_sequence.pop(0)
 
     async def _send_heartbeat_to_master(self, *_args, **_kwargs):
@@ -185,8 +187,8 @@ class _FakeStaticWorker(static_mode.StaticModeMixin):
         return base_image
 
 
-def _call_worker_static(fake_worker):
-    image = torch.zeros((1, 4, 4, 3), dtype=torch.float32)
+def _call_worker_static(fake_worker, image_shape=(1, 4, 4, 3)):
+    image = torch.zeros(image_shape, dtype=torch.float32)
     return fake_worker._process_worker_static_sync(
         image,
         model=None,
@@ -238,6 +240,13 @@ class StaticModeWorkerFlowTests(unittest.TestCase):
         self.assertEqual(tiles[0]["tile_idx"], 0)
         self.assertEqual(tiles[0]["global_idx"], 0)
         self.assertEqual(tiles[0]["batch_idx"], 0)
+
+    def test_worker_static_sends_its_image_shape_with_every_request(self):
+        worker = _FakeStaticWorker()
+
+        _call_worker_static(worker, image_shape=(5, 4, 6, 3))
+
+        self.assertEqual(worker.requested_shapes, [(5, 4, 6)] * 2)
 
     def test_flush_empty_final_still_sends_completion_signal(self):
         worker = _FakeStaticWorker()
@@ -293,8 +302,8 @@ class _FakeStaticMaster(static_mode.StaticModeMixin):
         return base_image
 
 
-def _call_master_static(fake_master, num_tiles_per_image=2):
-    image = torch.zeros((1, 4, 4, 3), dtype=torch.float32)
+def _call_master_static(fake_master, num_tiles_per_image=2, image_shape=(1, 4, 4, 3)):
+    image = torch.zeros(image_shape, dtype=torch.float32)
     return fake_master._process_master_static_sync(
         image,
         model=None,
@@ -326,12 +335,14 @@ class StaticModeMasterCleanupTests(unittest.TestCase):
     def setUp(self):
         self.cleaned = []
         self.initialised = []
+        self.initialised_shapes = []
 
         async def _record_cleanup(multi_job_id):
             self.cleaned.append(multi_job_id)
 
-        async def _record_init(multi_job_id, *_args, **_kwargs):
+        async def _record_init(multi_job_id, *_args, image_shape=(), **_kwargs):
             self.initialised.append(multi_job_id)
+            self.initialised_shapes.append(image_shape)
 
         model_management = static_mode.comfy.model_management
         patchers = [
@@ -451,6 +462,11 @@ class StaticModeMasterCleanupTests(unittest.TestCase):
             _call_master_static(master)
 
         self.assertEqual(claim_calls, [{"cancel_on_timeout": True}] * 2)
+
+    def test_job_is_opened_with_the_masters_image_shape(self):
+        _call_master_static(_FakeStaticMaster(tile_sequence=[0, 1]), image_shape=(1, 4, 6, 3))
+
+        self.assertEqual(self.initialised_shapes, [(1, 4, 6)])
 
     def test_success_path_returns_result_and_cleans_up_once(self):
         master = _FakeStaticMaster(tile_sequence=[0, 1])
