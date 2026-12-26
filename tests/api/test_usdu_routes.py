@@ -90,6 +90,7 @@ def _load_usdu_routes_module():
 
     logging_module = types.ModuleType(f"{package_name}.utils.logging")
     logging_module.debug_log = lambda *_args, **_kwargs: None
+    logging_module.log = lambda *_args, **_kwargs: None
     sys.modules[f"{package_name}.utils.logging"] = logging_module
 
     network_module = types.ModuleType(f"{package_name}.utils.network")
@@ -122,6 +123,7 @@ def _load_usdu_routes_module():
         batch_size: int = 0
         num_tiles_per_image: int = 0
         batched_static: bool = False
+        image_shape: tuple = ()
 
     @dataclass
     class ImageJobState(BaseJobState):

@@ -91,9 +91,16 @@ class UsduUploadRetryTests(unittest.IsolatedAsyncioTestCase):
                                   for key, value in form.items()})
             return web.json_response({"status": "success"})
 
+        self.work_requests = []
+
+        async def work_handler(request):
+            self.work_requests.append(await request.json())
+            return web.json_response({"tile_idx": None, "refused": "its image is larger"})
+
         app = web.Application()
         app.router.add_post("/distributed/submit_tiles", handler)
         app.router.add_post("/distributed/submit_image", handler)
+        app.router.add_post("/distributed/request_image", work_handler)
         self.runner = web.AppRunner(app)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
@@ -144,6 +151,19 @@ class UsduUploadRetryTests(unittest.IsolatedAsyncioTestCase):
         form = self.received[0]
         self.assertEqual(form["image_idx"], "3")
         self.assertGreater(len(form["full_image"]), 0)
+
+    async def test_tile_request_sends_the_image_shape_and_logs_a_refusal(self):
+        with mock.patch.object(self.module, "log") as log:
+            answer = await self.comms._request_tile_from_master(
+                "job-1", self.master_url, "worker-abc", image_shape=(5, 32, 64)
+            )
+
+        self.assertEqual(answer, (None, 0, False))
+        self.assertEqual(self.work_requests, [
+            {"worker_id": "worker-abc", "multi_job_id": "job-1", "image_shape": [5, 32, 64]}
+        ])
+        log.assert_called_once()
+        self.assertIn("its image is larger", log.call_args.args[0])
 
 
 if __name__ == "__main__":

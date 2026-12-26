@@ -227,7 +227,9 @@ class StaticModeMixin:
         while True:
             # Request a tile to process
             tile_idx, estimated_remaining, batched_static = run_async_in_server_loop(
-                self._request_tile_from_master(multi_job_id, master_url, worker_id),
+                self._request_tile_from_master(
+                    multi_job_id, master_url, worker_id, image_shape=(batch_size, height, width)
+                ),
                 timeout=TILE_WAIT_TIMEOUT,
                 cancel_on_timeout=True,
             )
@@ -406,7 +408,10 @@ class StaticModeMixin:
         # in its queue.
         try:
             run_async_in_server_loop(
-                init_static_job_batched(multi_job_id, batch_size, num_tiles_per_image, enabled_workers),
+                init_static_job_batched(
+                    multi_job_id, batch_size, num_tiles_per_image, enabled_workers,
+                    image_shape=(batch_size, height, width),
+                ),
                 timeout=10.0
             )
             debug_log(
