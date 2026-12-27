@@ -144,7 +144,10 @@ def tensor_batch_to_uint8(images, keep_alpha=False):
         arr = arr[..., :3]
     else:
         raise TransferCodecError(f"Unsupported channel count {channels}")
-    return np.ascontiguousarray(np.clip(255.0 * arr, 0, 255).astype(np.uint8))
+    out = np.empty(arr.shape, dtype=np.uint8)
+    for i in range(arr.shape[0]):
+        out[i] = np.clip(255.0 * arr[i], 0, 255).astype(np.uint8)
+    return out
 
 
 def uint8_frame_to_tensor_array(frame):
