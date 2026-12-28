@@ -158,7 +158,7 @@ class UsduUploadRetryTests(unittest.IsolatedAsyncioTestCase):
                 "job-1", self.master_url, "worker-abc", image_shape=(5, 32, 64)
             )
 
-        self.assertEqual(answer, (None, 0, False))
+        self.assertEqual(answer, (None, 0, False, True))
         self.assertEqual(self.work_requests, [
             {"worker_id": "worker-abc", "multi_job_id": "job-1", "image_shape": [5, 32, 64]}
         ])

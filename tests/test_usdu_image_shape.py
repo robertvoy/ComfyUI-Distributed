@@ -114,25 +114,54 @@ class ImageShapeTests(unittest.IsolatedAsyncioTestCase):
                 answer = await self._request_tile("worker-b", image_shape=[5, 256, 384])
                 self.assertEqual(answer["tile_idx"], 0)
 
-    async def test_missing_or_malformed_shape_is_not_checked(self):
-        for shape in (None, [], "5x256x384", {"height": 1}, [1, 1], [1, 1, 1, 3], ["1", "1", "1"],
-                      [1, 1, None], [1.5, 1, 1], [True, 1, 1], [0, 0, 0], [-1, 1, 1], [[1], 1, 1]):
-            with self.subTest(shape=shape):
-                await self._open_job(image_shape=(5, 256, 384))
-                self.assertEqual((await self._request_tile(image_shape=shape))["tile_idx"], 0)
+    async def test_unusable_shape_gets_no_tile(self):
+        for shape in ([0, 256, 384], [0, 0, 0], [-1, 1, 1], None, [], "5x256x384", {"height": 1}, [1, 1],
+                      [1, 1, 1, 3], ["1", "1", "1"], [1, 1, None], [1.5, 1, 1], [True, 1, 1], [[1], 1, 1]):
+            for master_shape in ((5, 256, 384), ()):
+                with self.subTest(shape=shape, master_shape=master_shape):
+                    job = await self._open_job(image_shape=master_shape)
 
+                    answer = await self._request_tile(image_shape=shape)
+
+                    self.assertIsNone(answer["tile_idx"])
+                    self.assertIn(f"is not usable: {shape!r}", answer["refused"])
+                    self.assertEqual(job.pending_tasks.qsize(), 1)
+                    self.assertEqual(job.assigned_to_workers["worker-a"], [])
+                    self.assertEqual(list(job.worker_status), ["worker-b"])
+
+    async def test_missing_shape_is_not_checked(self):
         await self._open_job(image_shape=(5, 256, 384))
         self.assertEqual((await self._request_tile())["tile_idx"], 0)  # an older worker
         await self._open_job()
         self.assertEqual((await self._request_tile(image_shape=[1, 1, 1]))["tile_idx"], 0)
         self.assertEqual(self.messages, [])
 
-    async def test_empty_queue_is_not_a_refusal(self):
+    async def test_refusal_with_an_empty_queue_is_not_logged(self):
         # A list input reuses the job id for every item, so a worker can already ask for the next one.
-        await self._open_job(tiles=0, image_shape=(5, 256, 384))
+        job = await self._open_job(tiles=0, image_shape=(5, 256, 384))
 
-        self.assertEqual(await self._request_tile(image_shape=[1, 256, 384]), {"tile_idx": None})
+        self.assertIn("refused", await self._request_tile(image_shape=[1, 256, 384]))
+        self.assertEqual(list(job.worker_status), ["worker-b"])
         self.assertEqual(self.messages, [])
+
+        self.assertEqual(await self._request_tile("worker-b", image_shape=[5, 256, 384]), {"tile_idx": None})
+
+    async def test_refusal_lasts_until_the_job_is_opened_again(self):
+        for tiles in (1, 0):
+            with self.subTest(tiles=tiles):
+                job = await self._open_job(tiles=tiles, image_shape=(1, 128, 128))
+                await self._request_tile(image_shape=[1, 136, 128])
+                if not tiles:
+                    job.pending_tasks.put_nowait(0)  # handed back by a worker that timed out
+
+                answer = await self._request_tile(image_shape=[1, 128, 128])
+
+                self.assertIsNone(answer["tile_idx"])
+                self.assertIn("its image is 128x136", answer["refused"])
+                self.assertEqual(job.pending_tasks.qsize(), 1)
+
+                await self._open_job(image_shape=(1, 128, 128))
+                self.assertEqual((await self._request_tile(image_shape=[1, 128, 128]))["tile_idx"], 0)
 
 
 if __name__ == "__main__":

@@ -226,13 +226,18 @@ class StaticModeMixin:
         # Main processing loop - pull tile ids from queue
         while True:
             # Request a tile to process
-            tile_idx, estimated_remaining, batched_static = run_async_in_server_loop(
+            tile_idx, estimated_remaining, batched_static, refused = run_async_in_server_loop(
                 self._request_tile_from_master(
                     multi_job_id, master_url, worker_id, image_shape=(batch_size, height, width)
                 ),
                 timeout=TILE_WAIT_TIMEOUT,
                 cancel_on_timeout=True,
             )
+
+            if refused:
+                # The master already stopped waiting for this worker and may have closed the job,
+                # so there is nobody to send a completion signal to.
+                return (upscaled_image,)
 
             if tile_idx is None:
                 debug_log(f"Worker[{worker_id[:8]}] - No more tiles to process")

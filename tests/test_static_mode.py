@@ -139,7 +139,7 @@ class _FakeStaticWorker(static_mode.StaticModeMixin):
         self.requested_shapes = []
         self.heartbeat_calls = 0
         self.job_ready = True
-        self.tile_sequence = [(0, 0, True), (None, 0, True)]
+        self.tile_sequence = [(0, 0, True, False), (None, 0, True, False)]
 
     def round_to_multiple(self, value):
         return value

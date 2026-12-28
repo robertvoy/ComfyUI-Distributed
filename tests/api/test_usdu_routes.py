@@ -124,6 +124,7 @@ def _load_usdu_routes_module():
         num_tiles_per_image: int = 0
         batched_static: bool = False
         image_shape: tuple = ()
+        refused_workers: dict = field(default_factory=dict)
 
     @dataclass
     class ImageJobState(BaseJobState):

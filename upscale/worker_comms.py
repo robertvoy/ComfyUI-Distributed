@@ -185,18 +185,22 @@ class WorkerCommsMixin:
         return image_idx, estimated_remaining
 
     async def _request_tile_from_master(self, multi_job_id, master_url, worker_id, image_shape=None):
-        """Request a tile index to process from master in static mode (reusing dynamic infrastructure)."""
+        """Request a tile index to process from master in static mode (reusing dynamic infrastructure).
+
+        Returns (tile_idx, estimated_remaining, batched_static, refused).
+        """
         data = await self._request_work_item_from_master(
             multi_job_id, master_url, worker_id, image_shape=image_shape
         )
         if not data:
-            return None, 0, False
-        if data.get('refused'):
-            log(f"USDU Dist Worker[{worker_id[:8]}]: Master gives this worker no tiles: {data['refused']}")
+            return None, 0, False, False
+        refused = data.get('refused')
+        if refused:
+            log(f"USDU Dist Worker[{worker_id[:8]}]: Master gives this worker no tiles: {refused}")
         tile_idx = data.get('tile_idx')
         estimated_remaining = data.get('estimated_remaining', 0)
         batched_static = data.get('batched_static', False)
-        return tile_idx, estimated_remaining, batched_static
+        return tile_idx, estimated_remaining, batched_static, bool(refused)
 
     async def _send_full_image_to_master(self, image_pil, image_idx, multi_job_id, 
                                         master_url, worker_id, is_last):

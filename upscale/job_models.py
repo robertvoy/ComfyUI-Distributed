@@ -22,6 +22,7 @@ class TileJobState(BaseJobState):
     num_tiles_per_image: int = 0
     batched_static: bool = False
     image_shape: tuple = ()  # (batch, height, width) of the master's image
+    refused_workers: dict = field(default_factory=dict)  # worker id -> why it gets no tiles
     created_at: float = field(default_factory=time.monotonic)
 
 
