@@ -9,7 +9,7 @@ import server
 from ..upscale.job_models import BaseJobState, ImageJobState, TileJobState
 from ..upscale.job_store import MAX_PAYLOAD_SIZE, ensure_tile_jobs_initialized
 from ..upscale.payload_parsers import _parse_tiles_from_form
-from ..utils.logging import debug_log
+from ..utils.logging import debug_log, log
 from ..utils.network import handle_api_error
 
 
@@ -174,6 +174,28 @@ async def submit_image_endpoint(request):
         return await handle_api_error(request, e, 500)
 
 
+def _image_shape_mismatch(master_shape, data):
+    """Describe how a worker's [batch, height, width] differs from the master's, or return None.
+
+    Older workers send no ``image_shape`` and are not checked. An unusable one, such as
+    the empty batch of an Image Batch Divider with too few frames, never matches.
+    """
+    if 'image_shape' not in data:
+        return None
+    worker_shape = data['image_shape']
+    if (not isinstance(worker_shape, list) or len(worker_shape) != 3
+            or not all(type(value) is int and value > 0 for value in worker_shape)):
+        return f"its image shape (batch, height, width) is not usable: {worker_shape!r:.100}"
+    if not master_shape or tuple(worker_shape) == master_shape:
+        return None
+    batch, height, width = worker_shape
+    master_batch, master_height, master_width = master_shape
+    return (
+        f"its image is {width}x{height} (batch {batch}), "
+        f"but the master's is {master_width}x{master_height} (batch {master_batch})"
+    )
+
+
 @server.PromptServer.instance.routes.post("/distributed/request_image")
 async def request_image_endpoint(request):
     """Endpoint for workers to request tasks (images in dynamic mode, tiles in static mode)."""
@@ -197,6 +219,20 @@ async def request_image_endpoint(request):
                     pending_queue = job_data.pending_images
                 elif isinstance(job_data, TileJobState):
                     pending_queue = job_data.pending_tasks
+                    # Tile ids and positions only match when both images have the same shape.
+                    # A list input reuses the job id for every item, so a worker can ask for its next
+                    # item while this one is still open. Once its shape differed it is not on this
+                    # item any more: it gets no tiles until the master opens the job again.
+                    mismatch = _image_shape_mismatch(job_data.image_shape, data)
+                    if mismatch:
+                        job_data.refused_workers.setdefault(worker_id, mismatch)
+                    refused = job_data.refused_workers.get(worker_id)
+                    if refused:
+                        # Being one item ahead when no tile is left is not worth a message.
+                        if not pending_queue.empty():
+                            log(f"USDU Dist: Worker {worker_id} gets no tiles: {refused}")
+                        job_data.worker_status.pop(worker_id, None)
+                        return web.json_response({"tile_idx": None, "refused": refused})
                 else:
                     return await handle_api_error(request, "Invalid job configuration", 400)
 

@@ -39,6 +39,7 @@ async def _init_job_queue(
     all_indices=None,
     enabled_workers=None,
     batched_static: bool = False,
+    image_shape=(),
 ):
     """Unified initialization for job queues in static and dynamic modes."""
     prompt_server = ensure_tile_jobs_initialized()
@@ -67,6 +68,7 @@ async def _init_job_queue(
             job_data.num_tiles_per_image = int(num_tiles_per_image or 0)
             job_data.batch_size = int(batch_size or 0)
             job_data.batched_static = bool(batched_static)
+            job_data.image_shape = tuple(image_shape)
             # For batched static distribution, populate only tile ids [0..num_tiles_per_image-1]
             pending_queue = job_data.pending_tasks
             if batched_static and num_tiles_per_image is not None:
@@ -102,6 +104,7 @@ async def init_static_job_batched(
     batch_size: int,
     num_tiles_per_image: int,
     enabled_workers: List[str],
+    image_shape=(),
 ):
     """Initialize queue for static mode (batched-per-tile)."""
     await _init_job_queue(
@@ -111,6 +114,7 @@ async def init_static_job_batched(
         num_tiles_per_image=num_tiles_per_image,
         enabled_workers=enabled_workers,
         batched_static=True,
+        image_shape=image_shape,
     )
 
 
