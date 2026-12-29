@@ -43,7 +43,7 @@ Two lifecycle rules keep a run from executing twice or vanishing:
 import asyncio
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import server
 
@@ -317,6 +317,53 @@ class PendingRun:
     def accepts(self, worker):
         key = _worker_key(worker)
         return any(_worker_key(candidate) == key for candidate in self.candidates)
+
+
+def _match_idle_workers(pending, idle_workers):
+    """Fill as many idle slots as possible, prioritizing older eligible runs.
+
+    Plan before claiming anything. A later run can move an earlier one to
+    another eligible worker, but only if both still get a slot this cycle.
+    """
+    matches = {}  # idle worker index -> run
+    blocked = set()
+    idle_ids = [_worker_key(worker) for worker in idle_workers]
+    eligible = {}
+
+    def place(run):
+        # Breadth-first search prefers a free slot over moving an earlier run.
+        search = deque([(run, None)])
+        via = {}  # worker index -> (run that can take it, that run's current slot)
+        while search:
+            record, previous = search.popleft()
+            if record not in eligible:
+                eligible[record] = {_worker_key(worker) for worker in record.candidates}
+            for slot, worker_id in enumerate(idle_ids):
+                if slot in via or slot in blocked or worker_id not in eligible[record]:
+                    continue
+                via[slot] = (record, previous)
+                if slot in matches:
+                    search.append((matches[slot], slot))
+                    continue
+                # Found a free slot. Walk back to the new run, moving each
+                # earlier run into the slot just freed by its successor.
+                while slot is not None:
+                    occupant, previous = via[slot]
+                    matches[slot] = occupant
+                    slot = previous
+                return
+        # No path out: these slots are all needed by their current runs.
+        # Later runs in this cycle need not search the same group again.
+        blocked.update(via)
+
+    for record in pending:
+        if len(matches) == len(idle_workers):
+            break
+        # A run may have been taken or cancelled while probes were in flight.
+        if record.assigned is None and not record.in_flight and not record.cancelled:
+            place(record)
+
+    return [(matches[i], worker) for i, worker in enumerate(idle_workers) if i in matches]
 
 
 class LoadBalanceQueue:
@@ -708,24 +755,40 @@ class LoadBalanceQueue:
         if not probe_targets:
             return []
         statuses = await probe_worker_queues(probe_targets, probe_concurrency, probe_timeout)
-        idle_workers = [status["worker"] for status in statuses if status["queue_remaining"] == 0]
-        claims = []
-        for worker in idle_workers:
-            record = next((record for record in pending
-                           if record.assigned is None and not record.in_flight and not record.cancelled
-                           and record.accepts(worker)), None)
-            if record is None:
-                continue
+        idle_workers = [status["worker"] for status in statuses
+                        if status["queue_remaining"] == 0 and not self._recently_dispatched(status["worker"])]
+        if not idle_workers:
+            return []
+        # While probing, the master may have taken a prompt, the user may
+        # have deleted it, or an eager submission may have reserved a worker.
+        self.sweep()
+        pending = [record for record in pending if self._records.get(record.prompt_id) is record]
+        claims = _match_idle_workers(pending, idle_workers)
+        for record, worker in claims:
             record.claiming = True
             self.mark_worker_busy(_worker_key(worker))
-            claims.append((record, worker))
         if claims:
-            await asyncio.gather(*[self._claim(record, worker) for record, worker in claims])
+            try:
+                results = await asyncio.gather(*(self._claim(record, worker) for record, worker in claims),
+                                               return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+            finally:
+                # Cancellation can precede a child's very first instruction.
+                for record, _ in claims:
+                    record.claiming = False
         return claims
 
     async def _requeue(self, record, worker):
         try:
             await record.requeue_as_delegate(worker)
+        except asyncio.CancelledError:
+            # The worker already owns the job. Retry only a missing collector.
+            if self._is_queued(record.prompt_id) or self._is_running(record.prompt_id):
+                record.requeue_pending = False
+                record.delegate_needed = False
+            raise
         except Exception as exc:
             if record.cancelled or getattr(exc, "cancelled_insertion", False):
                 # Cancelled while the delegate prompt was being validated: the
@@ -877,6 +940,12 @@ class LoadBalanceQueue:
                 return False
             try:
                 payload = await record.prepare_for_worker(worker)
+            except asyncio.CancelledError:
+                if record.cancelled:
+                    self._discard(record)
+                elif item is not None:
+                    self._restore(item)
+                raise
             except Exception as exc:
                 log(f"[Distributed] Load balance: could not prepare run {record.prompt_id[:8]} for {worker_label} ({exc}); it keeps waiting")
                 if record.cancelled:
@@ -891,6 +960,10 @@ class LoadBalanceQueue:
                 return False
             try:
                 await record.send_to_worker(worker, payload)
+            except asyncio.CancelledError:
+                # An interrupted request may already have reached the worker.
+                self.mark_unresolved(record, worker, item)
+                raise
             except AmbiguousDispatchError as exc:
                 log(
                     f"[Distributed] Load balance: {worker_label} may have accepted run {record.prompt_id[:8]} "
@@ -916,13 +989,13 @@ class LoadBalanceQueue:
                 # delegate prompt is queued once the worker delivers.
                 self._hold_delegate(record, worker)
             else:
-                if item is not None and not await self._requeue(record, worker) and not record.cancelled:
-                    # The worker is running the job; keep the run tracked and
-                    # keep trying to put its collector back on the master queue.
-                    record.requeue_pending = True
                 record._assign(worker)
                 record.dispatched_at = time.monotonic()
                 self.mark_worker_busy(_worker_key(worker))
+                if item is not None:
+                    # Preserve ownership even if delegate validation is interrupted.
+                    record.requeue_pending = True
+                    await self._requeue(record, worker)
             trace_debug(record.trace_execution_id, f"Load balance: run {record.prompt_id} dispatched to free worker {worker_label}")
             log(f"[Distributed] Load balance: {worker_label} freed up; running queued prompt {record.prompt_id[:8]} there")
             return True
