@@ -68,10 +68,16 @@ async def check_native_interrupt_route(ps, nodes):
 
         queue = types.SimpleNamespace(get_current_queue=get_current_queue)
         observed = []
+        targeted = hasattr(ps.prompt_queue, "interrupt_prompt")
+        if targeted:
+            # Newer core passes the requested ID to the queue, not a global signal.
+            queue.interrupt_prompt = observed.append
         with patch.object(ps, "prompt_queue", queue), patch.object(
             nodes, "interrupt_processing", side_effect=lambda: observed.append(running_owner)
         ):
             response = await route.handler(request)
+        if targeted and successor:
+            expected = [initial_owner]
         assert response.status == 200 and observed == expected, (initial_owner, successor, observed)
 
     await check_case("own", ["own"])
@@ -296,12 +302,12 @@ async def check(base):
             queued, item_id = item
             assert len(queued) in (5, 6), "Unsupported core PromptQueue tuple; adapt acceptance worker explicitly"
             executor = execution.PromptExecutor(ps, cache_args={"ram": 0, "ram_inactive": 0}, asset_manager=asset_manager)
-            await asyncio.to_thread(executor.execute, queued[2], queued[1], queued[3], queued[4])
+            run = await asyncio.to_thread(executor.execute, queued[2], queued[1], queued[3], queued[4]) or executor
             status = execution.PromptQueue.ExecutionStatus(
-                status_str="success" if executor.success else "error", completed=executor.success,
-                messages=executor.status_messages)
-            ps.prompt_queue.task_done(item_id, executor.history_result, status=status)
-            completed.append((queued, executor.success, executor.status_messages))
+                status_str="success" if run.success else "error", completed=run.success,
+                messages=run.status_messages)
+            ps.prompt_queue.task_done(item_id, run.history_result, status=status)
+            completed.append((queued, run.success, run.status_messages))
 
     @asynccontextmanager
     async def serve():
@@ -511,10 +517,10 @@ async def check(base):
         valid = await execution.validate_prompt(job, graph, None)
         assert valid[0] and not valid[3], valid
         executor = execution.PromptExecutor(ps, cache_args={"ram": 0, "ram_inactive": 0}, asset_manager=asset_manager)
-        await asyncio.to_thread(executor.execute, graph, job, {}, valid[2])
-        assert executor.success, executor.status_messages
-        assert executor.history_result["outputs"]["assert"]["accepted"] == [seen_sinks[tag]]
-        assert executor.history_result["outputs"]["audio-assert"]["accepted"] == [seen_sinks[audio_tag]]
+        run = await asyncio.to_thread(executor.execute, graph, job, {}, valid[2]) or executor
+        assert run.success, run.status_messages
+        assert run.history_result["outputs"]["assert"]["accepted"] == [seen_sinks[tag]]
+        assert run.history_result["outputs"]["audio-assert"]["accepted"] == [seen_sinks[audio_tag]]
         assert job not in ps.distributed_pending_jobs and audio_job not in ps.distributed_pending_jobs
     assert source_calls == ["worker-a", "worker-b", "encoded-legacy_png", "encoded-png", "encoded-jpeg", "encoded-h264", "local"], source_calls
     assert set(seen_sinks) == {"master", "delegate", "master-audio", "delegate-audio"}

@@ -240,7 +240,7 @@ def test_worker_list_input_sends_one_completion_sequence_with_last_only_on_final
             posted_payloads.append(json)
             return _FakeResponse()
 
-    async def _fake_get_client_session():
+    async def _fake_get_client_session(**_options):
         return _FakeSession()
 
     module.tensor_to_pil = lambda *_args, **_kwargs: _FakeImage()
@@ -291,7 +291,7 @@ def test_audio_only_worker_sends_one_completion_without_image():
             posted.append((url, json, timeout.total))
             return _FakeResponse()
 
-    async def _fake_get_client_session():
+    async def _fake_get_client_session(**_options):
         return _FakeSession()
 
     module.get_client_session = _fake_get_client_session
@@ -422,7 +422,7 @@ class _RecordingSession:
 
 
 def _install_fake_transport(module, session):
-    async def _fake_get_client_session():
+    async def _fake_get_client_session(**_options):
         return session
 
     module.get_client_session = _fake_get_client_session

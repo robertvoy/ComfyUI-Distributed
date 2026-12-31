@@ -27,6 +27,8 @@ async def tunnel_status_endpoint(request):
 async def tunnel_start_endpoint(request):
     """Start a Cloudflare tunnel pointing at the current ComfyUI server."""
     try:
+        from ..utils.worker_policy import require_tunnel
+        require_tunnel()
         result = await cloudflare_tunnel_manager.start_tunnel()
         config = load_config()
         return web.json_response({
@@ -34,7 +36,7 @@ async def tunnel_start_endpoint(request):
             "tunnel": result,
             "master_host": (config.get("master") or {}).get("host")
         })
-    except TunnelManagedByMasterError as e:
+    except (TunnelManagedByMasterError, ValueError) as e:
         return await handle_api_error(request, e, 403)
     except Exception as e:
         return await handle_api_error(request, e, 500)

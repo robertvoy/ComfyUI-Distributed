@@ -14,6 +14,7 @@ from PIL import Image
 from ..utils.logging import debug_log
 from ..utils.image import pil_to_tensor, ensure_contiguous
 from ..utils.network import handle_api_error
+from ..utils.worker_policy import WorkerPermissionError
 from ..utils.constants import JOB_INIT_GRACE_PERIOD, MEMORY_CLEAR_DELAY
 from ..utils import transfer_codec
 try:
@@ -46,31 +47,16 @@ def _resolve_media_path(name):
 
     ``folder_paths.get_annotated_filepath`` only joins paths, so a name such as
     ``../../secret.png`` or an absolute path would otherwise reach any file on
-    the machine. Apply the same containment check as ComfyUI's ``/view``.
-    Newer ComfyUI (0.45+) runs its own check there and raises ValueError;
-    both refusals are reported as PermissionError so the routes answer 403.
+    the machine. Apply the same shared containment check as media sync and
+    serverless transport (mirroring ComfyUI's ``/view``). Both our refusal and
+    newer ComfyUI's ValueError are reported as PermissionError so routes
+    answer 403.
     """
     import folder_paths
 
-    try:
-        # realpath follows symlinks, so a link inside input/ that points
-        # outside the roots is refused; the resolved path is what callers open.
-        full_path = os.path.realpath(folder_paths.get_annotated_filepath(name))
-    except ValueError:
-        raise PermissionError("Path is outside ComfyUI's input, output and temp folders") from None
-    roots = (
-        folder_paths.get_input_directory(),
-        folder_paths.get_output_directory(),
-        folder_paths.get_temp_directory(),
-    )
-    for root in roots:
-        root = os.path.realpath(root)
-        try:
-            if os.path.commonpath((root, full_path)) == root:
-                return full_path
-        except ValueError:
-            continue  # Different drive on Windows.
-    raise PermissionError("Path is outside ComfyUI's input, output and temp folders")
+    from ..utils.media_paths import resolve_annotated_media_path
+
+    return resolve_annotated_media_path(name, folder_paths)
 
 
 def _decode_image_sync(image_path):
@@ -339,6 +325,10 @@ async def distributed_queue_endpoint(request):
             "worker_count": worker_count,
             "auto_prepare_supported": True,
         })
+    except WorkerPermissionError as exc:
+        return await handle_api_error(request, exc, 403)
+    except ValueError as exc:
+        return await handle_api_error(request, exc, 400)
     except Exception as exc:
         return await handle_api_error(request, exc, 500)
 

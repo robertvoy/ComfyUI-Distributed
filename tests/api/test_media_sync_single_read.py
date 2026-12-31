@@ -74,7 +74,11 @@ class SingleReadUploadTests(unittest.IsolatedAsyncioTestCase):
         self.source.write_bytes(self.data)
         root = self.root
         self.modules_patch = patch.dict(sys.modules, {
-            "folder_paths": types.SimpleNamespace(get_annotated_filepath=lambda name: str(root / name))})
+            "folder_paths": types.SimpleNamespace(
+                get_annotated_filepath=lambda name: str(root / name),
+                get_input_directory=lambda: str(root),
+                get_output_directory=lambda: str(root),
+                get_temp_directory=lambda: str(root))})
         self.modules_patch.start()
         self.ms._hash_cache.clear()
         self.reads = []

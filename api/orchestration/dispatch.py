@@ -419,6 +419,12 @@ def _extract_queue_remaining(payload):
 
 
 async def _probe_worker_queue(worker, semaphore, probe_timeout):
+    # The master's own queue is not a worker destination. Do not contact a
+    # browser-supplied host (or our public callback) to read a local counter.
+    if worker.get("id") == "master" and "port" not in worker:
+        import server
+        queue = server.PromptServer.instance.prompt_queue
+        return {"worker": worker, "queue_remaining": queue.get_tasks_remaining()}
     async with semaphore:
         if worker.get("type") == "serverless":
             from .serverless_runtime import get_manager

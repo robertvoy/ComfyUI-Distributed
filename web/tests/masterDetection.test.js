@@ -34,6 +34,14 @@ describe("automatic local worker ports", () => {
         await detectMasterIP(extension);
         expect(extension.config.workers.map(worker => worker.port)).toEqual([8191, 8193]);
         expect(extension.config.workers.map(worker => worker.cuda_device)).toEqual([1, 2]);
+        expect(extension.config.workers.every(worker =>
+            worker.type === "local"
+            && worker.host === "localhost"
+            && worker.extra_args === ""
+            && worker.allow_lan === false
+            && worker.vram_mode === "default"
+            && worker.disable_smart_memory === false
+        )).toBe(true);
         expect(extension.api.updateWorker).toHaveBeenCalledTimes(2);
     });
 
@@ -60,6 +68,12 @@ describe("automatic local worker ports", () => {
         const extension = makeExtension();
         await detectMasterIP(extension);
         expect(extension.config.workers.map(worker => worker.port)).toEqual([8191, 8193]);
-        expect(extension.config.workers.every(worker => worker.host === null && worker.extra_args === "--listen")).toBe(true);
+        expect(extension.config.workers.every(worker =>
+            worker.host === null
+            && worker.extra_args === ""
+            && worker.allow_lan === true
+            && worker.vram_mode === "default"
+            && worker.disable_smart_memory === false
+        )).toBe(true);
     });
 });

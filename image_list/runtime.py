@@ -1174,9 +1174,9 @@ async def _run_image_list_job(state: ImageListJob, *, include_values: bool = Fal
     state.event = asyncio.Event()
     state.event_loop = asyncio.get_running_loop()
     from ..api.orchestration.prompt_transform import _resolve_direct_workers_for_image_list
-    from ..utils.config import load_config
+    from ..utils.config import load_execution_config
 
-    config = load_config()
+    config = load_execution_config(state.worker_ids)
     workers = _resolve_direct_workers_for_image_list(config, state.worker_ids)
     # Every item path selects End explicitly, never all OUTPUT_NODE roots.
     regions = validate_image_list_regions(state.original_prompt, explicit_targets=True)
@@ -1278,6 +1278,7 @@ async def _run_image_list_slots(state, config, workers, region, controller, *, i
             )
             if worker_id not in statuses:
                 raise RuntimeError(f"Image-list worker {worker_id} unavailable before return dispatch")
+        callback_url = build_master_callback_url(worker, config=config)
         token = create_worker_task_token()
         register_assignment(context_id, index, worker_id, token)
         if worker_id not in item_image_formats:
@@ -1304,7 +1305,6 @@ async def _run_image_list_slots(state, config, workers, region, controller, *, i
         # return no identity; do not change global protocol/preflight contracts.
         identity = stored.get("item_identity") if isinstance(stored, dict) else None
         identity_options = {"item_identity": identity} if is_valid_item_identity(identity) else {}
-        callback_url = build_master_callback_url(worker, config=config)
         if worker_id not in prepared_worker_prompts:
             worker_prompt = build_worker_prompt(state.original_prompt, region, token, context_id,
                                                 index, callback_url)

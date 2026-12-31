@@ -59,6 +59,12 @@ class TunnelTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        grants = Path(self.tmp.name) / "owner.json"
+        grants.touch(mode=0o600)
+        grants.write_text('{"version":1,"allow_tunnel":true}')
+        env = patch.dict(os.environ, {"COMFYUI_DISTRIBUTED_POLICY": str(grants)})
+        env.start()
+        self.addCleanup(env.stop)
         self.config_path = os.path.join(self.tmp.name, "gpu_config.json")
         self.config_patch = patch.object(config_module, "CONFIG_FILE", self.config_path)
         self.config_patch.start()

@@ -14,14 +14,16 @@ workers do not need the full ComfyUI-Distributed extension installed.
 2. Enter its name, Runpod **endpoint ID** (not a URL; a pasted `https://api.runpod.ai/v2/<id>/…`
    URL is trimmed to the ID), and API key.
 3. Start with **Images per run = 1** and **Timeout = 1800**.
-4. Save, then choose **Test Saved Endpoint**. This checks authentication and
+4. Save and [approve the exact endpoint on the POSIX master](worker-setup-guides.md#approve-workers-on-the-host-18), then choose **Test Saved Endpoint**. This checks authentication and
    endpoint health only; it does not start GPU inference or prove model/node compatibility.
-5. Enable the worker when you want queued Distributed workflows to use it.
+5. Grant `paid: true` only if you intend to allow spend. Enable the worker when you want queued Distributed workflows to use it.
 6. Connect the **Distributed Collector**'s `images` input and queue through
    Distributed as usual. Leave `audio` unconnected for this legacy profile.
    Enable **Delegate Only** if the master should collect without generating locally.
 
-Keys are write-only. Leave the key field blank to retain a saved key, or select
+**1.8: Off blocks new paid work.** An explicitly selected disabled pool rejects the whole queue request, even alongside direct workers. The switch also applies to waiting items before each new submission. Already submitted jobs continue; use status, recovery or cancellation as appropriate. Do not blindly resubmit an uncertain job. The panel cannot override `paid: false`, but anyone with panel access can turn an authorised pool back on. Host permission is not a per-user spending limit. No tunnel is needed.
+
+Keys are write-only. Changing a saved endpoint requires a replacement key or explicit clearing, plus approval for the new target. With the same endpoint, leave the key field blank to retain a saved key, or select
 **Clear saved API key** to remove it. The checkbox is unavailable while the
 worker is enabled, so turn the worker off first. A saved key is required before
 enabling a worker. Use HTTPS or a trusted local connection when

@@ -300,7 +300,13 @@ class WorkerPidIdentityTests(unittest.TestCase):
         self.assertTrue(config_module.save_config(config))
         manager = manager_module.WorkerProcessManager()
         command = [sys.executable, "-c", "import time; time.sleep(60)"]
-        with patch.object(manager, "find_comfy_root", return_value=self.tmp.name), \
+        policy = Path(self.tmp.name) / "workers.json"
+        policy.touch(mode=0o600)
+        policy.write_text(json.dumps({"version": 1, "workers": [{
+            "id": "w1", "type": "local", "port": 8199, "cuda_device": 0,
+            "allow_lan": False, "launch": True}]}))
+        with patch.dict(os.environ, COMFYUI_DISTRIBUTED_POLICY=str(policy)), \
+             patch.object(manager, "find_comfy_root", return_value=self.tmp.name), \
              patch.object(manager, "build_launch_command", return_value=command), \
              patch.object(lifecycle_module, "validate_worker_port"), \
              patch.object(lifecycle_module, "get_server_port", return_value=8188):

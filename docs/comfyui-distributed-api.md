@@ -74,7 +74,7 @@ Queue a workflow for distributed execution.
   - If `true`, attempts “workers-only” execution for workflows based on `DistributedCollector`.
   - Current limitation: delegate-only mode **does not support** `UltimateSDUpscaleDistributed` and will fall back to running the full prompt on master.
 - `enabled_worker_ids` (required, array of strings)
-  - The explicit worker IDs to consider for this run.
+  - Pass an explicit list or the legacy `workers` alias. `[]` means no workers. Unknown or unapproved IDs and explicitly disabled Serverless pools reject the whole selection at admission, including mixed requests. Approved direct workers can still be selected explicitly when off. Implicit selection where supported only uses approved enabled entries.
 - `workers` (optional, array of strings or objects with `id`)
   - Transitional alias for `enabled_worker_ids` used by older clients.
 - `auto_prepare` (optional, boolean)
@@ -87,7 +87,9 @@ Queue a workflow for distributed execution.
 
 ##### How to get `enabled_worker_ids`
 
-Worker IDs come from the plugin config (`GET /distributed/config`) under `workers[].id`.
+Worker IDs come from the plugin config (`GET /distributed/config`) under `workers[].id`. Match them to `worker_policy.workers[]` by ID to inspect `approved`, `target`, `state` and `can_launch`. These are read-only decisions, not permission tokens. The [host policy](worker-setup-guides.md#approve-workers-on-the-host-18) is checked again on protected actions. A settings save or a client-supplied URL cannot authorise a recipient. Refresh after settings changes; do not retry a rejected mixed request locally without checking the selection.
+
+Turning off a paid pool stops new submissions, including deferred items. It does not cancel submitted work. Inspect job status before retrying uncertain submissions.
 
 Example (bash + `jq`):
 
@@ -119,7 +121,8 @@ $cfg.workers | Select-Object id,name,enabled,host,port,type | Format-Table -Auto
 ### Status Codes
 
 - `200` — queued.
-- `400` — invalid JSON or invalid body.
+- `400` — invalid body, workflow or selection.
+- `403` — missing worker approval or explicitly disabled Serverless pool. Check settings before resubmitting.
 - `500` — orchestration/dispatch failure (see server logs for details).
 
 ---
@@ -201,7 +204,7 @@ non-exact compatibility fallbacks and request limits.
 
 ### CORS note
 
-If you call the API from a browser (not from a backend), ensure the master ComfyUI is started with `--enable-cors-header`.
+Use the master’s own origin for browser requests. A separate cross-origin app needs an appropriately restricted CORS policy; the Distributed panel does not need unrestricted CORS.
 
 ---
 

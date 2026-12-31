@@ -368,13 +368,16 @@ class DispatchSelectionTests(unittest.IsolatedAsyncioTestCase):
             probed.append(worker_url.rsplit("/", 1)[-1])
             return {"exec_info": {"queue_remaining": 0}}
 
-        with patch.object(dispatch, "build_worker_url", side_effect=lambda worker: f"http://host/{worker['id']}"), \
+        queue = types.SimpleNamespace(get_tasks_remaining=lambda: 0)
+        server = types.SimpleNamespace(PromptServer=types.SimpleNamespace(
+            instance=types.SimpleNamespace(prompt_queue=queue)))
+        with patch.dict(sys.modules, {"server": server}), \
              patch.object(dispatch, "probe_worker", side_effect=fake_probe):
             dispatch._least_busy_rr_index = 0
             selected = await dispatch.select_least_busy_worker(
                 workers, known_depths={"w1": 4, "w2": 2})
 
-        self.assertEqual(probed, ["master"])  # only the participant without a known depth
+        self.assertEqual(probed, [])  # master depth is local, not a network destination
         self.assertEqual(selected["id"], "master")  # idle beats the busier known workers
 
     async def test_probe_concurrency_is_bounded(self):

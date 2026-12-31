@@ -24,6 +24,8 @@ async def _status(worker_id, fresh=False):
         return web.json_response(dict(result, jobs=jobs))
     except Exception as exc:
         message = str(exc) if isinstance(exc, RunpodError) else "Check the saved endpoint ID and API key"
+        if isinstance(exc, ValueError) and "approval" in str(exc):
+            message = "This endpoint needs owner approval in workers.json"
         return web.json_response({"ok": False, "queueRemaining": 0, "message": message, "jobs": jobs})
 
 

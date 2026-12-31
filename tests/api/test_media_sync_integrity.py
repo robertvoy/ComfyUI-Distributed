@@ -46,8 +46,22 @@ def _load_job_routes():
     real_aiohttp = sys.modules.get("aiohttp")
     helper = _load_from(_TESTS_DIR / "api" / "test_distributed_queue.py", "dist_jr_integrity_helper")
     module = helper._load_job_routes_module()
+    _register_media_paths("dist_api_queue_testpkg")
     if real_aiohttp is not None:
         sys.modules["aiohttp"] = real_aiohttp
+    return module
+
+
+def _register_media_paths(package_name):
+    path = _TESTS_DIR.parent / "utils" / "media_paths.py"
+    name = f"{package_name}.utils.media_paths"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    package = sys.modules.get(f"{package_name}.utils")
+    if package is not None:
+        package.media_paths = module
     return module
 
 
@@ -219,7 +233,9 @@ class CheckThenUploadRaceTests(unittest.IsolatedAsyncioTestCase):
         self.ms = _load_media_sync()
         self.tmp = tempfile.TemporaryDirectory(prefix="media-race-")
         self.root = Path(self.tmp.name)
-        (self.root / "output" / "shared").mkdir(parents=True)
+        for kind in ("input", "output", "temp"):
+            (self.root / kind).mkdir(parents=True, exist_ok=True)
+        (self.root / "output" / "shared").mkdir(parents=True, exist_ok=True)
         self.source = self.root / "output" / "shared" / "ref.png"
         self.source.write_bytes(b"old frame bytes")
         root = self.root
@@ -230,7 +246,11 @@ class CheckThenUploadRaceTests(unittest.IsolatedAsyncioTestCase):
             return str(root / "input" / name)
 
         self.modules_patch = patch.dict(sys.modules, {
-            "folder_paths": types.SimpleNamespace(get_annotated_filepath=resolve)})
+            "folder_paths": types.SimpleNamespace(
+                get_annotated_filepath=resolve,
+                get_input_directory=lambda: str(root / "input"),
+                get_output_directory=lambda: str(root / "output"),
+                get_temp_directory=lambda: str(root / "temp"))})
         self.modules_patch.start()
         self.ms._hash_cache.clear()
 

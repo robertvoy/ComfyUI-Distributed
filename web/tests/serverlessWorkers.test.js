@@ -122,9 +122,10 @@ describe("Runpod serverless worker panel", () => {
 
         expect(form.parentNode).toBeUndefined();
         expect(elements.get("worker-type-saved").value).toBe("serverless");
-        for (const field of ["host", "port", "cuda", "args"]) {
+        for (const field of ["host", "port", "cuda", "allow-lan", "vram-mode", "disable-smart-memory", "args-warning"]) {
             expect(elements.get(`${field}-group-saved`).style.display).toBe("none");
         }
+        expect(elements.has("args-saved")).toBe(false);
         expect(elements.get("runpod-text-saved").style.display).toBe("none");
         for (const field of ["endpoint-id", "media-profile", "api-key", "clear-api-key", "jobs-per-run", "timeout-seconds", "serverless-test"]) {
             expect(elements.get(`${field}-group-saved`).style.display).toBe("flex");
@@ -245,8 +246,12 @@ describe("Runpod serverless worker panel", () => {
         expect(type.children.map((option) => [option.value, option.textContent])).toContainEqual([
             "serverless", "Serverless (Runpod)",
         ]);
-        for (const id of ["host-group-w1", "port-group-w1", "cuda-group-w1", "args-group-w1"]) {
+        for (const id of ["host-group-w1", "port-group-w1", "cuda-group-w1"]) {
             expect(elements.get(id).style.display).toBe("none");
+        }
+        expect(elements.has("args-w1")).toBe(false);
+        for (const group of ["allow-lan", "vram-mode", "disable-smart-memory", "args-warning"]) {
+            expect(elements.get(`${group}-group-w1`).style.display ?? elements.get(`${group}-w1`).style.display).toBe("none");
         }
         for (const id of ["endpoint-id-w1", "api-key-w1", "jobs-per-run-w1", "timeout-seconds-w1"]) {
             expect(elements.has(id)).toBe(true);
@@ -674,9 +679,9 @@ describe("Runpod serverless worker panel", () => {
         }
     });
 
-    it("cancels each enabled serverless worker once without changing normal worker interrupts", async () => {
+    it("cancels each enabled serverless worker once and routes direct interrupts through the master", async () => {
         const originalFetch = globalThis.fetch;
-        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
         vi.useFakeTimers();
         const button = {
             textContent: "Interrupt Workers", style: { cssText: "" }, disabled: false,
@@ -690,7 +695,7 @@ describe("Runpod serverless worker panel", () => {
         ];
         const extension = {
             enabledWorkers: workers.filter((worker) => worker.enabled),
-            api: { cancelServerlessWorker: vi.fn().mockResolvedValue({ ok: true }) },
+            api: { ...createApiClient("http://localhost:8188"), cancelServerlessWorker: vi.fn().mockResolvedValue({ ok: true }) },
             log: vi.fn(),
         };
         try {
@@ -700,11 +705,261 @@ describe("Runpod serverless worker panel", () => {
             expect(extension.api.cancelServerlessWorker).toHaveBeenNthCalledWith(1, "s1");
             expect(extension.api.cancelServerlessWorker).toHaveBeenNthCalledWith(2, "s2");
             expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-            expect(globalThis.fetch.mock.calls[0][0]).toBe("http://localhost:8189/interrupt");
+            expect(globalThis.fetch.mock.calls[0][0]).toBe("http://localhost:8188/distributed/worker_action");
+            expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body)).toEqual({ worker_id: "local", action: "interrupt" });
         } finally {
             vi.runOnlyPendingTimers();
             vi.useRealTimers();
             globalThis.fetch = originalFetch;
         }
+    });
+
+    it("renders typed local controls with no free-form extra args input even when detached", () => {
+        vi.spyOn(document, "getElementById").mockReturnValue(null);
+        createWorkerSettingsForm(createFormUi(), {}, {
+            id: "local1", name: "Worker 1", type: "local", host: "localhost", port: 8190, cuda_device: 1,
+        });
+
+        expect(elements.has("args-local1")).toBe(false);
+        expect(elements.get("host-group-local1").style.display).toBe("none");
+        expect(elements.get("cuda-group-local1").style.display).toBe("flex");
+
+        const allowLan = elements.get("allow-lan-local1");
+        expect(allowLan.type).toBe("checkbox");
+        expect(allowLan.checked).toBe(false);
+        expect(elements.get("allow-lan-group-local1").style.display).toBe("flex");
+
+        const vram = elements.get("vram-mode-local1");
+        expect(vram.tagName).toBe("select");
+        expect(vram.children.map((option) => option.value)).toEqual([
+            "default", "lowvram", "normalvram", "highvram", "novram",
+        ]);
+        expect(vram.value).toBe("default");
+        expect(elements.get("vram-mode-group-local1").style.display).toBe("flex");
+
+        const disableSmart = elements.get("disable-smart-memory-local1");
+        expect(disableSmart.type).toBe("checkbox");
+        expect(disableSmart.checked).toBe(false);
+        expect(elements.get("disable-smart-memory-group-local1").style.display).toBe("flex");
+        expect(elements.get("args-warning-group-local1").style.display).toBe("none");
+    });
+
+    it("allows an existing autodetected Pod local worker with a null host", () => {
+        vi.spyOn(document, "getElementById").mockReturnValue(null);
+        createWorkerSettingsForm(createFormUi(), {}, {
+            id: "pod", name: "Worker 1", type: "local", host: null, port: 8191, cuda_device: 1, allow_lan: true,
+        });
+        expect(elements.get("allow-lan-pod").checked).toBe(true);
+        expect(elements.get("host-group-pod").style.display).toBe("none");
+        expect(elements.get("allow-lan-group-pod").style.display).toBe("flex");
+    });
+
+    it("prefills typed controls from exact legacy extra_args and warns on unsupported or ambiguous values", () => {
+        vi.spyOn(document, "getElementById").mockReturnValue(null);
+        createWorkerSettingsForm(createFormUi(), {}, {
+            id: "legacy-ok", name: "Worker", type: "local", port: 8190,
+            extra_args: "--listen --lowvram --disable-smart-memory",
+        });
+        expect(elements.get("allow-lan-legacy-ok").checked).toBe(true);
+        expect(elements.get("vram-mode-legacy-ok").value).toBe("lowvram");
+        expect(elements.get("disable-smart-memory-legacy-ok").checked).toBe(true);
+        expect(elements.get("args-warning-group-legacy-ok").style.display).toBe("none");
+
+        createWorkerSettingsForm(createFormUi(), {}, {
+            id: "legacy-warn", name: "Worker", type: "local", port: 8190,
+            extra_args: "--listen --lowvram --highvram --preview-method auto",
+        });
+        expect(elements.get("allow-lan-legacy-warn").checked).toBe(true);
+        expect(elements.get("vram-mode-legacy-warn").value).toBe("default");
+        expect(elements.get("args-warning-group-legacy-warn").style.display).not.toBe("none");
+        const warning = elements.get("args-warning-legacy-warn").textContent;
+        expect(warning).toMatch(/--preview-method/);
+        expect(warning).toMatch(/--lowvram/);
+        expect(warning).toMatch(/--highvram/);
+        expect(warning).toMatch(/clear/i);
+    });
+
+    it("saves typed local settings with extra_args cleared and refreshes config before rendering", async () => {
+        const worker = {
+            id: "save-local", name: "Worker", type: "local", host: "localhost",
+            port: 8190, cuda_device: 1, enabled: true, extra_args: "--listen",
+        };
+        const updateWorker = vi.fn().mockResolvedValue({});
+        const extension = makeSaveExtension(worker, updateWorker);
+        const loadConfig = vi.fn().mockResolvedValue();
+        extension.loadConfig = loadConfig;
+        createWorkerSettingsForm(createFormUi(), extension, worker);
+        elements.get("allow-lan-save-local").checked = true;
+        elements.get("vram-mode-save-local").value = "highvram";
+        elements.get("disable-smart-memory-save-local").checked = true;
+
+        await saveWorkerSettings(extension, "save-local");
+
+        expect(updateWorker).toHaveBeenCalledWith("save-local", expect.objectContaining({
+            name: "Worker", type: "local", host: "localhost", port: 8190, cuda_device: 1,
+            enabled: true, extra_args: "",
+            allow_lan: true, vram_mode: "highvram", disable_smart_memory: true,
+        }));
+        expect(worker).toMatchObject({
+            host: "localhost", extra_args: "",
+            allow_lan: true, vram_mode: "highvram", disable_smart_memory: true,
+        });
+        expect(loadConfig).toHaveBeenCalledTimes(1);
+    });
+
+    it("requires explicit confirmation before clearing unsupported or ambiguous legacy extra_args", async () => {
+        const worker = {
+            id: "confirm-args", name: "Worker", type: "local", host: "localhost",
+            port: 8190, cuda_device: 1, enabled: true, extra_args: "--preview-method auto",
+        };
+        const updateWorker = vi.fn().mockResolvedValue({});
+        const extension = makeSaveExtension(worker, updateWorker);
+        createWorkerSettingsForm(createFormUi(), extension, worker);
+        const confirmSpy = vi.fn().mockReturnValue(false);
+        globalThis.confirm = confirmSpy;
+        try {
+            await saveWorkerSettings(extension, "confirm-args");
+            expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/--preview-method/));
+            expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/clear/i));
+            expect(updateWorker).not.toHaveBeenCalled();
+            expect(worker.extra_args).toBe("--preview-method auto");
+
+            confirmSpy.mockReturnValue(true);
+            await saveWorkerSettings(extension, "confirm-args");
+            expect(updateWorker).toHaveBeenCalledTimes(1);
+            expect(updateWorker.mock.calls[0][1].extra_args).toBe("");
+            expect(worker.extra_args).toBe("");
+        } finally {
+            delete globalThis.confirm;
+        }
+    });
+
+    it("restores typed local controls on cancel", () => {
+        const worker = {
+            id: "cancel-local", name: "Worker", type: "local", host: "localhost", port: 8190,
+            extra_args: "--lowvram", allow_lan: false, vram_mode: "lowvram", disable_smart_memory: false,
+        };
+        const extension = makeSaveExtension(worker);
+        createWorkerSettingsForm(createFormUi(), extension, worker);
+        elements.get("allow-lan-cancel-local").checked = true;
+        elements.get("vram-mode-cancel-local").value = "novram";
+        elements.get("disable-smart-memory-cancel-local").checked = true;
+
+        cancelWorkerSettings(extension, "cancel-local");
+
+        expect(elements.get("allow-lan-cancel-local").checked).toBe(false);
+        expect(elements.get("vram-mode-cancel-local").value).toBe("lowvram");
+        expect(elements.get("disable-smart-memory-cancel-local").checked).toBe(false);
+        expect(extension.api.updateWorker).not.toHaveBeenCalled();
+    });
+
+    it("requires a new key or explicit clear when a saved serverless endpoint changes", async () => {
+        const worker = {
+            id: "ep-change", name: "Runpod", type: "serverless", provider: "runpod",
+            endpoint_id: "ep_old", media_profile: "legacy-image-v1", enabled: false, api_key_configured: true,
+        };
+        const updateWorker = vi.fn().mockResolvedValue({});
+        const extension = makeSaveExtension(worker, updateWorker);
+        const loadConfig = vi.fn().mockResolvedValue();
+        extension.loadConfig = loadConfig;
+        const fill = (endpointId, apiKey = "", clear = false) => {
+            elements.set("name-ep-change", { value: "Runpod" });
+            elements.set("worker-type-ep-change", { value: "serverless" });
+            elements.set("endpoint-id-ep-change", { value: endpointId });
+            elements.set("media-profile-ep-change", { value: "legacy-image-v1" });
+            elements.set("api-key-ep-change", { value: apiKey });
+            elements.set("clear-api-key-ep-change", { checked: clear });
+            elements.set("jobs-per-run-ep-change", { value: "1" });
+            elements.set("timeout-seconds-ep-change", { value: "1800" });
+        };
+
+        fill("ep_new");
+        await saveWorkerSettings(extension, "ep-change");
+        expect(updateWorker).not.toHaveBeenCalled();
+        expect(worker.endpoint_id).toBe("ep_old");
+        expect(extension.app.extensionManager.toast.add).toHaveBeenLastCalledWith(
+            expect.objectContaining({ summary: "Validation Error", detail: expect.stringMatching(/endpoint/i) }),
+        );
+        expect(extension.app.extensionManager.toast.add).toHaveBeenLastCalledWith(
+            expect.objectContaining({ detail: expect.stringMatching(/API key/i) }),
+        );
+
+        fill("ep_new", "new-key");
+        await saveWorkerSettings(extension, "ep-change");
+        expect(updateWorker).toHaveBeenCalledTimes(1);
+        expect(updateWorker.mock.calls[0][1]).toMatchObject({
+            endpoint_id: "ep_new", api_key: "new-key",
+        });
+        expect(worker.endpoint_id).toBe("ep_new");
+        expect(worker.api_key_configured).toBe(true);
+        expect(loadConfig).toHaveBeenCalledTimes(1);
+        expect(elements.get("api-key-ep-change").value).toBe("");
+
+        const clearWorker = {
+            id: "ep-clear", name: "Runpod", type: "serverless", provider: "runpod",
+            endpoint_id: "ep_old", media_profile: "legacy-image-v1", enabled: false, api_key_configured: true,
+        };
+        const clearUpdate = vi.fn().mockResolvedValue({});
+        const clearExtension = makeSaveExtension(clearWorker, clearUpdate);
+        elements.set("api-key-ep-clear", { value: "" });
+        elements.set("clear-api-key-ep-clear", { checked: true });
+        elements.set("endpoint-id-ep-clear", { value: "ep_new" });
+        elements.set("name-ep-clear", { value: "Runpod" });
+        elements.set("worker-type-ep-clear", { value: "serverless" });
+        elements.set("media-profile-ep-clear", { value: "legacy-image-v1" });
+        elements.set("jobs-per-run-ep-clear", { value: "1" });
+        elements.set("timeout-seconds-ep-clear", { value: "1800" });
+        await saveWorkerSettings(clearExtension, "ep-clear");
+        expect(clearUpdate).toHaveBeenCalledWith("ep-clear", expect.objectContaining({
+            endpoint_id: "ep_new", clear_api_key: true,
+        }));
+        expect(clearUpdate.mock.calls[0][1]).not.toHaveProperty("api_key");
+        expect(clearWorker.api_key_configured).toBe(false);
+    });
+
+    it("preserves the saved key when the serverless endpoint is unchanged", async () => {
+        const worker = {
+            id: "ep-same", name: "Runpod", type: "serverless", provider: "runpod",
+            endpoint_id: "ep_same", media_profile: "legacy-image-v1", enabled: true, api_key_configured: true,
+        };
+        const extension = makeSaveExtension(worker);
+        elements.set("name-ep-same", { value: "Runpod" });
+        elements.set("worker-type-ep-same", { value: "serverless" });
+        elements.set("endpoint-id-ep-same", { value: "ep_same" });
+        elements.set("media-profile-ep-same", { value: "legacy-image-v1" });
+        elements.set("api-key-ep-same", { value: "" });
+        elements.set("clear-api-key-ep-same", { checked: false });
+        elements.set("jobs-per-run-ep-same", { value: "1" });
+        elements.set("timeout-seconds-ep-same", { value: "1800" });
+
+        await saveWorkerSettings(extension, "ep-same");
+
+        const payload = extension.api.updateWorker.mock.calls[0][1];
+        expect(payload).not.toHaveProperty("api_key");
+        expect(payload).not.toHaveProperty("clear_api_key");
+        expect(worker.api_key_configured).toBe(true);
+    });
+
+    it("refreshes config after a successful serverless save before rendering", async () => {
+        const worker = {
+            id: "srv-refresh", name: "Runpod", type: "serverless", provider: "runpod",
+            endpoint_id: "ep_123", media_profile: "legacy-image-v1", enabled: false, api_key_configured: true,
+        };
+        const extension = makeSaveExtension(worker);
+        const loadConfig = vi.fn().mockResolvedValue();
+        extension.loadConfig = loadConfig;
+        elements.set("name-srv-refresh", { value: "Runpod" });
+        elements.set("worker-type-srv-refresh", { value: "serverless" });
+        elements.set("endpoint-id-srv-refresh", { value: "ep_123" });
+        elements.set("media-profile-srv-refresh", { value: "legacy-image-v1" });
+        elements.set("api-key-srv-refresh", { value: "" });
+        elements.set("clear-api-key-srv-refresh", { checked: false });
+        elements.set("jobs-per-run-srv-refresh", { value: "1" });
+        elements.set("timeout-seconds-srv-refresh", { value: "1800" });
+
+        await saveWorkerSettings(extension, "srv-refresh");
+
+        expect(extension.api.updateWorker).toHaveBeenCalledTimes(1);
+        expect(loadConfig).toHaveBeenCalledTimes(1);
     });
 });

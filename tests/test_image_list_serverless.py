@@ -77,16 +77,21 @@ def test_selection_is_exact_no_expansion_or_profile_fallback():
     direct = {"id": "direct", "type": "remote", "enabled": True}
     config = {"workers": [a, b, direct]}
     assert [w["id"] for w in adapter.resolve_serverless_workers(config, None)] == ["a"]
+    with pytest.raises(ValueError, match="disabled"):
+        adapter.resolve_serverless_workers(config, ["b", "direct"])
+    b["enabled"] = True
     resolved = adapter.resolve_serverless_workers(config, ["b", "direct"])
     assert [w["id"] for w in resolved] == ["b"]
     assert resolved[0]["pool_id"] == "b"
     resolved[0]["jobs_per_run"] = 2
     assert b["jobs_per_run"] == 1
     assert adapter.resolve_serverless_workers(config, []) == []
+    b["enabled"] = False
     legacy = pool("legacy", enabled=False)
     legacy.pop("media_profile")
     config["workers"].append(legacy)
     assert [w["id"] for w in adapter.resolve_serverless_workers(config, None)] == ["a"]
+    legacy["enabled"] = True
     with pytest.raises(ValueError, match="comfy-media-v1"):
         adapter.resolve_serverless_workers(config, ["legacy"])
     with pytest.raises(ValueError, match="Unknown"):

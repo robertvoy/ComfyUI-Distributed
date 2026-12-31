@@ -404,7 +404,7 @@ class DistributedCollectorNode:
         the caller can retry with legacy_png. Any other rejection raises.
         """
         encoded_audio = encode_audio_payload(audio)
-        session = await get_client_session()
+        session = await get_client_session(purpose="callback")
         url = f"{master_url}/distributed/job_complete"
         loop = asyncio.get_running_loop()
 
@@ -493,7 +493,7 @@ class DistributedCollectorNode:
         Any master rejection raises: there is no lossy or 8-bit fallback.
         """
         encoded_audio = encode_audio_payload(audio)
-        session = await get_client_session()
+        session = await get_client_session(purpose="callback")
         url = f"{master_url}/distributed/job_complete"
         loop = asyncio.get_running_loop()
         media_limit = max(1, TRANSFER_MAX_REQUEST_BYTES - self.TRANSFER_ENVELOPE_RESERVE_BYTES)
@@ -597,7 +597,7 @@ class DistributedCollectorNode:
     async def _send_legacy_batch(self, image_batch, audio, multi_job_id, master_url, worker_id):
         """Original transfer: one JSON request per frame with a base64 PNG."""
         encoded_audio = encode_audio_payload(audio)
-        session = await get_client_session()
+        session = await get_client_session(purpose="callback")
         url = f"{master_url}/distributed/job_complete"
 
         batch_size = 0 if image_batch is None else image_batch.shape[0]

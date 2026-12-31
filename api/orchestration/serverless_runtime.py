@@ -44,13 +44,16 @@ def get_manager():
     ps = server.PromptServer.instance
     manager = getattr(ps, "distributed_serverless", None)
     if manager is None:
-        manager = ServerlessManager(ps, get_secret_store(), state_directory() / "jobs.json", get_client_session)
+        from ...utils.worker_policy import authorize_pool
+        manager = ServerlessManager(ps, get_secret_store(), state_directory() / "jobs.json",
+                                    lambda: get_client_session(purpose="provider"), authorize=authorize_pool)
         ps.distributed_serverless = manager
     return manager
 
 
 class ServerlessManager:
-    def __init__(self, prompt_server, secrets, ledger_path, session_factory):
+    def __init__(self, prompt_server, secrets, ledger_path, session_factory, *, authorize=None):
+        self.authorize = authorize
         self.server = prompt_server
         self.secrets = secrets
         self.ledger = JobLedger(ledger_path)
@@ -87,18 +90,30 @@ class ServerlessManager:
         return any(belongs_to_pool(record, worker_id) and is_unresolved(record)
                    for record in self.ledger.all())
 
+    def _check_admission(self, worker):
+        try:
+            if self.authorize is not None:
+                self.authorize(worker, paid=True)
+        except ValueError as exc:
+            raise RunpodError(f"Not submitted: {exc}") from exc
+
     async def _reserve_provider_capacity(self, run):
         pool_id = run["worker"].get("pool_id", run["worker"]["id"])
         async with self.capacity_changed:
             while True:
                 self._check_master(run)
+                self._check_admission(run["worker"])
                 outstanding = sum(belongs_to_pool(record, pool_id) and occupies_capacity(record)
                                   for record in self.ledger.all())
                 if outstanding < PER_WORKER_JOB_LIMIT:
                     # Claim atomically before any await that could submit a billed job.
                     self.ledger.update(run["record_id"], status="SUBMITTING", updated_at=time.time())
                     return
-                await self.capacity_changed.wait()
+                # Disabling a pool / revoking a grant need not free capacity.
+                try:
+                    await asyncio.wait_for(self.capacity_changed.wait(), timeout=1)
+                except asyncio.TimeoutError:
+                    pass
 
     async def _notify_capacity(self):
         async with self.capacity_changed:
@@ -114,10 +129,14 @@ class ServerlessManager:
         cache_key = (pool_id, worker["endpoint_id"])
         lock = self.health_locks.setdefault(cache_key, asyncio.Lock())
         async with lock:
+            if self.authorize is not None:
+                self.authorize(worker, paid=False)
             cached = self.health_cache.get(cache_key)
             if cached and not fresh and time.monotonic() - cached[0] < 10:
                 return cached[1]
             client = await self._client(worker)
+            if self.authorize is not None:
+                self.authorize(worker, paid=False)
             data = await client.health()
             jobs = data.get("jobs", {})
             if not isinstance(jobs, dict) or not isinstance(data.get("workers"), dict):
@@ -157,6 +176,8 @@ class ServerlessManager:
         # Validate the entire batch before creating even the first local slot.
         for prepared in prepared_jobs:
             validate_prepared_job(prepared)
+            if self.authorize is not None:
+                self.authorize(prepared["worker"], paid=True)
         new_runs = []
         # Journal every local slot before starting any billed submission.
         for prepared in prepared_jobs:
@@ -253,6 +274,9 @@ class ServerlessManager:
                 async with semaphore:
                     await self._reserve_provider_capacity(run)
                     client = await self._client(run["worker"])
+                    # Config transactions and this final admission run on the same
+                    # event loop. No yield from the current-state check to submit.
+                    self._check_admission(run["worker"])
                     run["client"] = client
                     submitted = True
                     if typed:

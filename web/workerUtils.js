@@ -1,5 +1,5 @@
 import { TIMEOUTS, ENDPOINTS } from './constants.js';
-import { checkAllWorkerStatuses, getWorkerUrl } from './workerLifecycle.js';
+import { checkAllWorkerStatuses } from './workerLifecycle.js';
 
 export async function handleWorkerOperation(extension, button, operation, successText, errorText) {
     const originalText = button.textContent;
@@ -26,7 +26,6 @@ export async function handleWorkerOperation(extension, button, operation, succes
             name: worker.name,
             worker,
             serverless: worker.type === "serverless",
-            url: worker.type === "serverless" ? null : getWorkerUrl(extension, worker),
         }));
 
         if (targets.length === 0) {
@@ -48,10 +47,8 @@ export async function handleWorkerOperation(extension, button, operation, succes
                     .then((result) => ({ ok: result?.ok !== false, name: target.name }))
                     .catch(() => ({ ok: false, name: target.name }));
             }
-            return fetch(`${target.url}${operation.endpoint}`, {
-                method: 'POST',
-                mode: 'cors'
-            })
+            const action = operation.endpoint === ENDPOINTS.INTERRUPT ? "interrupt" : "clear_memory";
+            return extension.api.workerAction(target.worker.id, action)
                 .then(response => ({ ok: response.ok, name: target.name }))
                 .catch(() => ({ ok: false, name: target.name }));
         });

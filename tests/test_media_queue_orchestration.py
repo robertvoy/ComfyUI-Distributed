@@ -59,7 +59,7 @@ def harness(monkeypatch):
                 "endpoint_id": "offline-endpoint", "enabled": True, "jobs_per_run": 2,
                 "timeout_seconds": 30, "media_profile": PROFILE}
         config = {"workers": [pool], "settings": {"master_delegate_only": True}}
-        q.load_config = lambda: config
+        q.load_execution_config = lambda _ids: config
         q.select_active_workers = AsyncMock(side_effect=lambda workers, _ws, delegate, **kw: (workers, delegate))
         q.queue_prompt_payload = AsyncMock(return_value={"prompt_id": "master-prompt", "number": 7, "node_errors": {}})
         manager = types.SimpleNamespace(start=AsyncMock(), cancel=AsyncMock(), ensure_capacity=Mock())
@@ -278,7 +278,12 @@ def test_disabled_or_unselected_workers_do_not_participate(harness):
     ]
     assert run(h)[2] == 2
     h.pool["enabled"] = False
-    assert run(h, enabled_worker_ids=["pool"])[2] == 2
+    h.q.queue_prompt_payload.reset_mock()
+    h.manager.start.reset_mock()
+    with pytest.raises(ValueError, match="disabled"):
+        run(h, enabled_worker_ids=["pool"])
+    h.q.queue_prompt_payload.assert_not_called()
+    h.manager.start.assert_not_called()
 
 
 @pytest.mark.parametrize("workers", [True, False])

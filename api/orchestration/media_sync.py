@@ -201,7 +201,9 @@ def _resolve_media_file(filename):
     """Resolve a media reference to (full_path, mime type); FileNotFoundError if absent."""
     import folder_paths
 
-    full_path = folder_paths.get_annotated_filepath(filename)
+    from ...utils.media_paths import resolve_annotated_media_path
+
+    full_path = resolve_annotated_media_path(filename, folder_paths)
     if not os.path.exists(full_path):
         raise FileNotFoundError(filename)
 

@@ -6,6 +6,8 @@ HTTP. Only ComfyUI and the sampler, which returns its input, are replaced.
 import asyncio
 import importlib
 import json
+import os
+import tempfile
 import sys
 import threading
 import types
@@ -88,6 +90,10 @@ class RefusedWorkerTests(unittest.TestCase):
         self.submitted = []  # (batch size, is_last) of every POST to submit_tiles
         self.after_request = None
         self.master_url = self._run(self._serve())
+        policy = Path(self.enterContext(tempfile.TemporaryDirectory())) / "workers.json"
+        policy.touch(mode=0o600)
+        policy.write_text(json.dumps({"version": 1, "callbacks": [self.master_url]}))
+        self.enterContext(patch.dict(os.environ, COMFYUI_DISTRIBUTED_POLICY=str(policy)))
         self.addCleanup(lambda: self._run(self._stop()))
 
     def _run(self, coro):

@@ -8,29 +8,56 @@ import server
 from aiohttp import web
 from .logging import debug_log
 
-# Shared session for connection pooling
-_client_session = None
+from .worker_policy import require_callback, require_current, require_transport, worker_origin
 
-async def get_client_session():
-    """Get or create a shared aiohttp client session."""
-    global _client_session
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError as exc:
-        raise RuntimeError("get_client_session() requires an active asyncio event loop.") from exc
+# Keep callbacks, provider credentials and direct-worker traffic in separate pools.
+_sessions = {}
 
-    if _client_session is None or _client_session.closed:
+
+def _guard(purpose):
+    trace = aiohttp.TraceConfig()
+
+    async def check(_session, _ctx, params):
+        url = params.url
+        if url.user is not None or url.password is not None:
+            raise ValueError("Embedded credentials are not supported")
+        address = str(url.origin())
+        if purpose == "callback":
+            require_callback(address)
+        elif purpose == "provider":
+            if address != "https://api.runpod.ai" or not url.path.startswith("/v2/"):
+                raise ValueError("Unexpected provider destination")
+        else:
+            from .config import load_config
+            require_transport(address, load_config())
+
+    async def reject_redirect(_session, _ctx, _params):
+        raise ValueError("Distributed connections cannot follow redirects")
+
+    trace.on_request_start.append(check)
+    trace.on_request_redirect.append(reject_redirect)
+    return trace
+
+
+async def get_client_session(*, purpose="worker"):
+    """Reuse connections, not authorization: re-check every HTTP/WS request."""
+    asyncio.get_running_loop()
+    session = _sessions.get(purpose)
+    if session is None or session.closed:
         connector = aiohttp.TCPConnector(limit=100, limit_per_host=30)
-        # Don't set timeout here - set it per request
-        _client_session = aiohttp.ClientSession(connector=connector)
-    return _client_session
+        session = aiohttp.ClientSession(connector=connector, trace_configs=[_guard(purpose)],
+                                        cookie_jar=aiohttp.DummyCookieJar(), trust_env=False)
+        _sessions[purpose] = session
+    return session
+
 
 async def cleanup_client_session():
-    """Clean up the shared client session."""
-    global _client_session
-    if _client_session and not _client_session.closed:
-        await _client_session.close()
-        _client_session = None
+    sessions = list(_sessions.values())
+    _sessions.clear()
+    for session in sessions:
+        if not session.closed:
+            await session.close()
+
 
 async def handle_api_error(request, error, status=500):
     """Standardized error response handler."""
@@ -89,21 +116,8 @@ def build_worker_url(worker, endpoint=""):
     """Construct the worker base URL with optional endpoint."""
     if worker.get("type") == "serverless":
         raise ValueError("Serverless workers have no ComfyUI worker URL")
-    host = (worker.get("host") or "").strip()
-    port = int(worker.get("port", worker.get("listen_port", 8188)) or 8188)
-
-    if not host:
-        host = getattr(server.PromptServer.instance, "address", "127.0.0.1") or "127.0.0.1"
-
-    if host.startswith(("http://", "https://")):
-        base = host.rstrip("/")
-    else:
-        is_cloud = worker.get("type") == "cloud" or host.endswith(".proxy.runpod.net") or port == 443
-        scheme = "https" if is_cloud else "http"
-        default_port = 443 if scheme == "https" else 80
-        port_part = "" if port == default_port else f":{port}"
-        base = f"{scheme}://{host}{port_part}"
-
+    require_current(worker)
+    return worker_origin(worker) + endpoint
     return f"{base}{endpoint}"
 
 
@@ -200,4 +214,6 @@ def build_master_callback_url(worker, config=None, prompt_server_instance=None):
         port_part = "" if port == default_port_for_scheme else f":{port}"
         return f"{scheme}://127.0.0.1{port_part}"
 
-    return build_master_url(config=config, prompt_server_instance=prompt_server_instance)
+    address = build_master_url(config=config, prompt_server_instance=prompt_server_instance)
+    require_callback(address, issuing=True)
+    return address

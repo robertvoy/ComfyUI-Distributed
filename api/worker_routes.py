@@ -608,6 +608,38 @@ async def get_managed_workers_endpoint(request):
         return await handle_api_error(request, e, 500)
 
 
+@server.PromptServer.instance.routes.post("/distributed/worker_action")
+async def worker_action_endpoint(request):
+    """The panel supplies an ID and operation; never accept a URL, path or body."""
+    try:
+        data = await request.json()
+        if not isinstance(data, dict) or not isinstance(data.get("worker_id"), str):
+            return await handle_api_error(request, "Expected a worker ID", 400)
+        action = data.get("action")
+        if action not in ("probe", "interrupt", "clear_memory"):
+            return await handle_api_error(request, "Unsupported worker action", 400)
+        worker = _find_worker_by_id(load_config(), data["worker_id"])
+        if not worker or worker.get("type") == "serverless":
+            return await handle_api_error(request, "Direct worker not found", 404)
+        base = build_worker_url(worker)
+        if action == "probe":
+            payload = await probe_worker(base, timeout=3)
+            info = payload.get("exec_info") if isinstance(payload, dict) else None
+            if not isinstance(info, dict) or "queue_remaining" not in info:
+                return await handle_api_error(request, "Worker unavailable", 503)
+            return web.json_response({"exec_info": {"queue_remaining": info["queue_remaining"]}})
+        path = "/interrupt" if action == "interrupt" else "/distributed/clear_memory"
+        session = await get_client_session()
+        async with session.post(base + path, json={}, timeout=aiohttp.ClientTimeout(total=10)) as response:
+            if not 200 <= response.status < 300:
+                return await handle_api_error(request, "Worker action failed", 502)
+        return web.json_response({"ok": True})
+    except ValueError as exc:
+        return await handle_api_error(request, exc, 403)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return await handle_api_error(request, "Worker unavailable", 503)
+
+
 @server.PromptServer.instance.routes.get("/distributed/local-worker-status")
 async def get_local_worker_status_endpoint(request):
     """Check status of all local workers (localhost/no host specified)."""

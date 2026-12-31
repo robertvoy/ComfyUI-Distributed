@@ -68,6 +68,28 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("serverless_error", item)
         self.assertNotIn("private-test-key", str(record) + str(item))
 
+    async def test_disabled_during_session_acquisition_never_submits_or_retries(self):
+        enabled = True
+        def check(worker, *, paid):
+            if paid and not enabled:
+                raise ValueError("Pool disabled")
+        async def session():
+            nonlocal enabled
+            enabled = False
+            return object()
+        self.manager.authorize = check
+        self.manager.session_factory = session
+        api = types.SimpleNamespace(submit=AsyncMock(side_effect=AssertionError()), cancel=AsyncMock())
+        with patch.object(runtime, "RunpodClient", return_value=api):
+            await self.manager.start("execution", "prompt", [self.prepared])
+            await self.manager.wait_for_execution("execution")
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                await self.manager.start("reused", "prompt2", [self.prepared])
+        api.submit.assert_not_awaited()
+        api.cancel.assert_not_awaited()
+        self.assertEqual([r["status"] for r in self.manager.ledger.all()], ["FAILED"])
+        self.assertIn("disabled", self.server.distributed_pending_jobs["collector-job"].get_nowait()["serverless_error"])
+
     async def test_ambiguous_submit_never_retries(self):
         api = types.SimpleNamespace(submit=AsyncMock(side_effect=runtime.AmbiguousSubmission("Unknown submission")), cancel=AsyncMock())
         with patch.object(runtime, "RunpodClient", return_value=api):

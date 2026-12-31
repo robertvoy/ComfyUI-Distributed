@@ -411,7 +411,7 @@ def test_runtime_opts_in_per_upload_and_can_downgrade(monkeypatch, responses):
         '.api.orchestration.prompt_transform': types.SimpleNamespace(
             _resolve_direct_workers_for_image_list=lambda *args: workers),
         '.api.orchestration.media_sync': types.SimpleNamespace(sync_worker_media=sync_media),
-        '.utils.config': types.SimpleNamespace(load_config=lambda: {'settings': {}},
+        '.utils.config': types.SimpleNamespace(load_config=lambda: {'settings': {}}, load_execution_config=lambda _ids: {'settings': {}},
                                               get_worker_timeout_seconds=lambda: 60),
         '.utils.network': types.SimpleNamespace(build_master_callback_url=lambda *a, **kw: 'http://master',
             build_worker_url=lambda worker, path: 'http://worker' + path,
@@ -497,7 +497,7 @@ def test_runtime_local_path_hashes_without_transport(monkeypatch):
             preflight_image_list_workers=forbidden, dispatch_worker_prompt=forbidden),
         '.api.orchestration.prompt_transform': types.SimpleNamespace(
             _resolve_direct_workers_for_image_list=lambda *args: []),
-        '.utils.config': types.SimpleNamespace(load_config=lambda: {'settings': {}},
+        '.utils.config': types.SimpleNamespace(load_config=lambda: {'settings': {}}, load_execution_config=lambda _ids: {'settings': {}},
                                               get_worker_timeout_seconds=lambda: 60),
         '.utils.network': types.SimpleNamespace(build_master_callback_url=forbidden,
                                                 build_worker_url=forbidden, get_client_session=forbidden),

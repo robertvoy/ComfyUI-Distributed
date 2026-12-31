@@ -32,7 +32,7 @@ def _load_worker_comms(session_holder):
 
     network = types.ModuleType(f"{PKG}.utils.network")
 
-    async def get_client_session():
+    async def get_client_session(**_options):
         return session_holder["session"]
 
     network.get_client_session = get_client_session

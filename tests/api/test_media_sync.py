@@ -29,6 +29,14 @@ def _load_media_sync_module():
     utils_pkg.__path__ = []
     sys.modules[f"{package_name}.utils"] = utils_pkg
 
+    media_paths_path = Path(__file__).resolve().parents[2] / "utils" / "media_paths.py"
+    media_paths_spec = importlib.util.spec_from_file_location(
+        f"{package_name}.utils.media_paths", media_paths_path)
+    media_paths_module = importlib.util.module_from_spec(media_paths_spec)
+    sys.modules[f"{package_name}.utils.media_paths"] = media_paths_module
+    media_paths_spec.loader.exec_module(media_paths_module)
+    utils_pkg.media_paths = media_paths_module
+
     logging_module = types.ModuleType(f"{package_name}.utils.logging")
     logging_module.debug_log = lambda *_args, **_kwargs: None
     logging_module.log = lambda *_args, **_kwargs: None
@@ -383,7 +391,10 @@ class MediaSyncSpeedTests(unittest.IsolatedAsyncioTestCase):
         self.video = self.root / "clip.mp4"
         self.video.write_bytes(b"v" * 4096)
         self.folder_paths = types.SimpleNamespace(
-            get_annotated_filepath=lambda name: str(self.root / name))
+            get_annotated_filepath=lambda name: str(self.root / name),
+            get_input_directory=lambda: str(self.root),
+            get_output_directory=lambda: str(self.root),
+            get_temp_directory=lambda: str(self.root))
         from unittest import mock
         self.modules_patch = mock.patch.dict(sys.modules, {"folder_paths": self.folder_paths})
         self.modules_patch.start()

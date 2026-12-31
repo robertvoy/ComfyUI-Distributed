@@ -1,4 +1,5 @@
 import { TIMEOUTS, STATUS_COLORS } from './constants.js';
+import { approval } from "./workerApproval.js";
 import { buildWorkerUrl, normalizeWorkerUrl } from './urlUtils.js';
 import { isRemoteWorker } from './workerSettings.js';
 import { applyProbeResultToWorkerDot } from './workerUtils.js';
@@ -162,7 +163,7 @@ export async function checkMasterStatus(extension) {
     try {
         const signal = extension.statusCheckAbortController?.signal || null;
         const probeResult = await extension.api.probeWorker(
-            window.location.origin,
+            null,
             TIMEOUTS.STATUS_CHECK,
             signal,
         );
@@ -220,7 +221,7 @@ export function getWorkerUrl(extension, worker, endpoint = "") {
 }
 
 export async function checkWorkerStatus(extension, worker) {
-    // Assume caller ensured enabled; proceed with check
+    if (extension.config?.worker_policy && !approval(extension.config, worker)?.approved) return;
     if (worker.type === "serverless") {
         try {
             const result = await extension.api.getServerlessStatus(worker.id);
@@ -267,12 +268,10 @@ export async function checkWorkerStatus(extension, worker) {
         return;
     }
 
-    const workerUrl = getWorkerUrl(extension, worker);
-
     try {
         const signal = extension.statusCheckAbortController?.signal || null;
         const probeResult = await extension.api.probeWorker(
-            workerUrl,
+            worker.id,
             TIMEOUTS.STATUS_CHECK,
             signal,
         );
@@ -333,6 +332,11 @@ export async function checkWorkerStatus(extension, worker) {
 export async function launchWorker(extension, workerId) {
     const worker = extension.config.workers.find((w) => w.id === workerId);
     if (!worker || worker.type === "serverless") {
+        return;
+    }
+
+    if (!approval(extension.config, worker)?.can_launch) {
+        extension.ui?.showToast?.(extension.app, "warn", "Needs approval", "Review the local launch profile first.", 4500);
         return;
     }
 
@@ -571,8 +575,9 @@ export function updateWorkerControls(extension, workerId) {
     } else {
         // Worker is not running
         setButtonVisibility(launchBtn, true);
-        launchBtn.disabled = false;
-        launchBtn.textContent = "Launch";
+        const allowed = approval(extension.config, worker)?.can_launch === true;
+        launchBtn.disabled = !allowed;
+        launchBtn.textContent = allowed ? "Launch" : "Launch not approved";
         setButtonClass(launchBtn, "btn--launch");
 
         setButtonVisibility(stopBtn, false);

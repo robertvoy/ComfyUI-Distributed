@@ -99,15 +99,15 @@ def main(core):
         for number, (token, context, graph) in enumerate(((ta, ca, a), (tb, cb, b))):
             valid = await execution.validate_prompt(f'native-{number}', graph, ['end'])
             assert valid[0], valid
-            await executor.execute_async(graph, f'native-{number}', {}, ['end'])
-            assert executor.success, executor.status_messages
+            run = await executor.execute_async(graph, f'native-{number}', {}, ['end']) or executor
+            assert run.success, run.status_messages
             assert token not in rt._WORKER_ITEMS
             result = rt.get_master_job(context).results[0]
             assert torch.equal(result['image'], data['image'] + 1)
             assert torch.equal(result['mask'], data['mask'] + 1)
             assert result['text'] == 'original:done'
             assert result['values'] == {'value_3': 0}
-            cached = next(entry['nodes'] for event, entry in executor.status_messages if event == 'execution_cached')
+            cached = next(entry['nodes'] for event, entry in run.status_messages if event == 'execution_cached')
             if number:
                 assert 'start' in cached and 'op' in cached and 'end' not in cached, cached
             assert calls == ['original'], calls
@@ -118,11 +118,11 @@ def main(core):
                 rt._WORKER_ITEMS[token] = (0, staged)
             else:
                 staged['image'] = staged['image'] + 9
-            await executor.execute_async(graph, f'rejected-{failure}', {}, ['end'])
-            assert not executor.success, failure
+            run = await executor.execute_async(graph, f'rejected-{failure}', {}, ['end']) or executor
+            assert not run.success, failure
             assert not rt.get_master_job(context).received_indexes
             assert token not in rt._WORKER_ITEMS
-            cached = next(entry['nodes'] for event, entry in executor.status_messages if event == 'execution_cached')
+            cached = next(entry['nodes'] for event, entry in run.status_messages if event == 'execution_cached')
             assert 'start' in cached and 'op' in cached and 'end' not in cached, cached
             assert calls == ['original'], calls
         for part in ('image', 'mask', 'value', 'index'):
@@ -136,8 +136,8 @@ def main(core):
             token, context, graph = prepare(changed)
             keys = await signature(graph, executor)
             assert keys['start'] != ka['start'] and keys['op'] != ka['op'], part
-            await executor.execute_async(graph, f'changed-{part}', {}, ['end'])
-            assert executor.success, executor.status_messages
+            run = await executor.execute_async(graph, f'changed-{part}', {}, ['end']) or executor
+            assert run.success, run.status_messages
             assert token not in rt._WORKER_ITEMS
             assert rt.get_master_job(context).received_indexes == {changed['index']}
         assert len(calls) == 5, calls

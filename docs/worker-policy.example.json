@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "workers": [
+    {
+      "id": "gpu",
+      "type": "local",
+      "port": 8191,
+      "cuda_device": 1,
+      "allow_lan": false,
+      "launch": true
+    },
+    {
+      "id": "lan",
+      "type": "remote",
+      "origin": "http://studio.lan:8188"
+    },
+    {
+      "id": "pod",
+      "type": "cloud",
+      "origin": "https://abc-8188.proxy.runpod.net"
+    },
+    {
+      "id": "pool",
+      "type": "serverless",
+      "endpoint_id": "example",
+      "paid": false
+    }
+  ],
+  "callbacks": [
+    "http://master.lan:8188"
+  ],
+  "allow_tunnel": false
+}

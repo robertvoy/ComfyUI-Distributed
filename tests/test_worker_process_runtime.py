@@ -34,7 +34,7 @@ def _load_process_module(module_filename: str):
     sys.modules[f"{package_name}.workers.process"] = process_pkg
 
     utils_pkg = types.ModuleType(f"{package_name}.utils")
-    utils_pkg.__path__ = []
+    utils_pkg.__path__ = [str(module_path.parents[2] / "utils")]
     sys.modules[f"{package_name}.utils"] = utils_pkg
 
     logging_module = types.ModuleType(f"{package_name}.utils.logging")
@@ -99,6 +99,21 @@ class LaunchCommandBuilderTests(unittest.TestCase):
         with patch.object(builder, "_get_runtime_args", return_value=runtime):
             return builder.build_launch_command(worker, str(root))
 
+    def test_normal_vram_uses_only_flags_supported_by_the_current_core(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "main.py").touch()
+            for settings in ({"vram_mode": "normalvram", "disable_smart_memory": True},
+                             {"extra_args": "--normalvram --disable-smart-memory"}):
+                worker = {"id": "worker-a", "port": 8190, **settings}
+                for supported in (False, True):
+                    with self.subTest(settings=settings, supported=supported):
+                        runtime = Namespace(normalvram=False) if supported else Namespace()
+                        cmd = self.build_command(root, worker, runtime)
+                        self.assertEqual(cmd.count("--normalvram"), int(supported))
+                        self.assertEqual(cmd.count("--disable-smart-memory"), 1)
+                        self.assertFalse(set(cmd) & {"--novram", "--lowvram", "--highvram"})
+
     def test_database_is_unique_and_stable_by_worker_id(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -119,14 +134,12 @@ class LaunchCommandBuilderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "main.py").touch()
-            for extra_args, expected in [
-                (f'--user-directory "{root / "custom user"}"', root / "custom user"),
-                (f'--base-directory "{root / "custom base"}"', root / "custom base" / "user"),
+            for runtime, expected in [
+                (Namespace(database_url=None, user_directory=str(root / "custom user")), root / "custom user"),
+                (Namespace(database_url=None, base_directory=str(root / "custom base")), root / "custom base" / "user"),
             ]:
-                with self.subTest(extra_args=extra_args):
-                    cmd = self.build_command(root, {
-                        "id": "worker-a", "port": 8190, "extra_args": extra_args,
-                    })
+                with self.subTest(runtime=runtime):
+                    cmd = self.build_command(root, runtime=runtime)
                     database = cmd[cmd.index("--database-url") + 1]
                     self.assertTrue(database.startswith("sqlite:///" + expected.as_posix() + "/"))
             cmd = self.build_command(root, runtime=Namespace(
@@ -146,8 +159,6 @@ class LaunchCommandBuilderTests(unittest.TestCase):
             cases = [
                 (Namespace(database_url=None, user_directory="profiles"), "", root / "profiles"),
                 (Namespace(database_url=None, base_directory="data"), "", root / "data/user"),
-                (Namespace(database_url=None), "--user-directory=profiles", root / "profiles"),
-                (Namespace(database_url=None), "--base-directory data", root / "data/user"),
             ]
             for runtime, extra, expected in cases:
                 with self.subTest(runtime=runtime, extra=extra), \
@@ -193,15 +204,15 @@ class LaunchCommandBuilderTests(unittest.TestCase):
                         databases.append(database)
                     self.assertNotEqual(*databases)
 
-    def test_explicit_database_and_disabled_assets_are_preserved(self):
+    def test_worker_cannot_reconfigure_assets_or_layout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "main.py").touch()
-            for extra in ["--database-url sqlite:///explicit.db", "--database-url=sqlite:///explicit.db", "--disable-assets"]:
-                with self.subTest(extra=extra):
-                    cmd = self.build_command(root, {"id": "worker-a", "port": 8190, "extra_args": extra})
-                    self.assertEqual(sum(arg.split("=")[0] == "--database-url" for arg in cmd), 0 if extra == "--disable-assets" else 1)
-                    self.assertFalse((root / "user").exists())
+            for extra in ["--database-url sqlite:///explicit.db", "--database-url=sqlite:///explicit.db",
+                          "--disable-assets", "--user-directory=profiles", "--base-directory data"]:
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    self.build_command(root, {"id": "worker-a", "port": 8190, "extra_args": extra})
+                self.assertFalse((root / "user").exists())
 
     def test_older_comfyui_without_database_flag_keeps_existing_command(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -228,7 +239,7 @@ class LaunchCommandBuilderTests(unittest.TestCase):
             root = Path(directory)
             (root / "main.py").touch()
             for extra in ["--port 8189", "--port=8189"]:
-                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "configured worker port"):
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "launch settings"):
                     self.build_command(root, {"id": "worker-a", "port": 8190, "extra_args": extra})
 
     def test_inherits_runtime_layout_args_for_desktop(self):
@@ -256,7 +267,7 @@ class LaunchCommandBuilderTests(unittest.TestCase):
 
         worker_config = {
             "port": 9001,
-            "extra_args": "--preview-method auto",
+            "vram_mode": "lowvram",
         }
 
         def fake_exists(path):
@@ -270,8 +281,8 @@ class LaunchCommandBuilderTests(unittest.TestCase):
             cmd = builder.build_launch_command(worker_config, "/desktop/ComfyUI")
 
         self.assertEqual(cmd[:2], ["/usr/bin/test-python", "/desktop/ComfyUI/main.py"])
-        self.assertIn("--listen", cmd)
-        self.assertIn("127.0.0.1", cmd)
+        self.assertNotIn("--listen", cmd)
+        self.assertIn("--lowvram", cmd)
         self.assertIn("--base-directory", cmd)
         self.assertIn("C:/Users/test/ComfyUI", cmd)
         self.assertIn("--input-directory", cmd)
@@ -292,6 +303,25 @@ class LaunchCommandBuilderTests(unittest.TestCase):
 
 
 class ProcessLaunchPortTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        policy = Path(self.temp.name) / "policy.json"
+        policy.touch(mode=0o600)
+        policy.write_text('{"version":1,"workers":[{"id":"manual","type":"local","port":8190,'
+                          '"allow_lan":false,"launch":true,"cuda_device":0}]}')
+        env = patch.dict(os.environ, {"COMFYUI_DISTRIBUTED_POLICY": str(policy)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_unapproved_launch_stops_before_command_or_spawn(self):
+        lifecycle = _load_process_module("lifecycle.py")
+        manager = types.SimpleNamespace(find_comfy_root=lambda: self.temp.name, processes={})
+        with patch.object(lifecycle.subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(ValueError, "approval"):
+                lifecycle.ProcessLifecycle(manager).launch_worker({"id": "manual", "port": 8190, "allow_lan": True})
+            spawn.assert_not_called()
+
     def test_launch_before_master_listens_uses_configured_master_port(self):
         lifecycle_module = _load_process_module("lifecycle.py")
         cli_args = types.ModuleType("comfy.cli_args")

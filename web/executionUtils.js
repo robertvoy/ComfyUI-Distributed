@@ -1,7 +1,8 @@
 import { api } from "../../scripts/api.js";
 import { applyProbeResultToWorkerDot, findNodesByClass } from './workerUtils.js';
 import { TIMEOUTS, NODE_CLASSES, generateUUID } from './constants.js';
-import { checkAllWorkerStatuses, getWorkerUrl } from './workerLifecycle.js';
+import { checkSelection } from "./workerApproval.js";
+import { checkAllWorkerStatuses } from './workerLifecycle.js';
 
 export function setupInterceptor(extension) {
     api.queuePrompt = async (number, prompt, ...rest) => {
@@ -31,10 +32,15 @@ export async function executeParallelDistributed(extension, promptWrapper, numbe
     const traceExecutionId = `exec_${Date.now()}_${generateUUID().slice(0, 6)}`;
     try {
         const hasImageList = findNodesByClass(promptWrapper.output, NODE_CLASSES.IMAGE_LIST_START).length > 0;
-        // Image-list v1 uses direct workers only; do not contact paid provider pools.
-        const enabledWorkers = hasImageList
-            ? extension.enabledWorkers.filter(worker => worker.type !== "serverless")
-            : extension.enabledWorkers;
+        // Legacy image-only pools cannot participate in an ordered Image List.
+        const enabledWorkers = extension.enabledWorkers.filter(worker => !hasImageList ||
+            worker.type !== "serverless" || worker.media_profile === "comfy-media-v1");
+        if (!extension.enabledWorkers.length && extension.config?.workers?.some(w => w.enabled)) {
+            throw new Error("No enabled worker has approval. Review permissions or turn workers off for master-only execution.");
+        }
+        if (enabledWorkers.length && extension.api.getConfig) {
+            checkSelection(extension.config, await extension.api.getConfig(), enabledWorkers);
+        }
         extension.log(`[exec:${traceExecutionId}] Starting distributed execution`, "debug");
         
         // Pre-flight health check on all enabled workers
@@ -42,6 +48,10 @@ export async function executeParallelDistributed(extension, promptWrapper, numbe
         
         if (hasImageList && activeWorkers.length === 0 && extension.config?.settings?.master_delegate_only) {
             throw new Error("Distributed Image List in orchestrator-only mode requires an active direct worker.");
+        }
+
+        if (enabledWorkers.some(w => w.type === "serverless" && !activeWorkers.includes(w))) {
+            throw new Error("A selected paid pool is unavailable. Check its status or turn it off before running.");
         }
 
         // Case: Enabled workers but all offline
@@ -58,37 +68,8 @@ export async function executeParallelDistributed(extension, promptWrapper, numbe
         
         extension.log(`Pre-flight check: ${activeWorkers.length} of ${enabledWorkers.length} workers are active`, "debug");
 
-        // Check if master host might be unreachable by workers (cloudflare tunnel down)
-        const masterHost = extension.config?.master?.host || '';
-        const isCloudflareHost = /\.(trycloudflare\.com|cloudflare\.dev)$/i.test(masterHost);
-
-        if (isCloudflareHost && activeWorkers.length > 0) {
-            // Try to verify if the cloudflare tunnel is actually up
-            try {
-                const testUrl = `${window.location.protocol}//${masterHost}/prompt`;
-                const response = await fetch(testUrl, {
-                    method: 'GET',
-                    mode: 'cors',
-                    cache: 'no-cache',
-                    signal: AbortSignal.timeout(3000) // 3 second timeout
-                });
-
-                if (!response.ok) {
-                    throw new Error('Master not reachable');
-                }
-            } catch (error) {
-                // Cloudflare tunnel appears to be down
-                extension.log(`Master host ${masterHost} is not reachable - cloudflare tunnel may be down`, "error");
-
-                if (extension.ui?.showCloudflareWarning) {
-                    extension.ui.showCloudflareWarning(extension, masterHost);
-                }
-
-                // Stop execution - workers won't be able to send results back
-                extension.log("Blocking execution - workers cannot reach master at cloudflare domain", "error");
-                return null; // This will prevent the workflow from running
-            }
-        }
+        // Never fetch a saved callback from the browser. The server validates
+        // remote return routes before preparing work and again on delivery.
 
         const queueResponse = await extension.api.queueDistributed({
             prompt: promptWrapper.output,
@@ -141,12 +122,8 @@ export async function performPreflightCheck(extension, workers) {
             }
         }
 
-        const workerUrl = getWorkerUrl(extension, worker);
-        
-        extension.log(`Pre-flight checking ${worker.name} at: ${workerUrl}`, "debug");
-        
         try {
-            const probeResult = await extension.api.probeWorker(workerUrl, TIMEOUTS.STATUS_CHECK);
+            const probeResult = await extension.api.probeWorker(worker.id, TIMEOUTS.STATUS_CHECK);
 
             if (probeResult.ok) {
                 extension.log(`Worker ${worker.name} is active`, "debug");

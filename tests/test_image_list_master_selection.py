@@ -16,7 +16,7 @@ class MasterSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.modules_patch.stop)
         self.worker = {"id": "worker", "name": "Worker", "type": "local", "enabled": True}
         self.config = {"workers": [self.worker], "settings": {}}
-        self.q.load_config = lambda: self.config
+        self.q.load_execution_config = lambda _ids: self.config
         # Model the legacy helper's fallback: image-list must not inherit it.
         self.q.select_active_workers = AsyncMock(side_effect=lambda workers, ws, delegate, **kw:
                                                 (workers, delegate if workers else False))
@@ -147,7 +147,7 @@ class MasterSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.runtime_session = AsyncMock(return_value=object())
         config = sys.modules[PKG + ".utils.config"]
         network = sys.modules[PKG + ".utils.network"]
-        with patch.object(config, "load_config", lambda: self.config), \
+        with patch.object(config, "load_execution_config", lambda _ids: self.config), \
              patch.object(config, "get_worker_timeout_seconds", lambda: 60, create=True), \
              patch.object(config, "get_image_list_job_timeout_seconds", lambda: 0, create=True), \
              patch.object(network, "get_client_session", self.runtime_session, create=True), \
