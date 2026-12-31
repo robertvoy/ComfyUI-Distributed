@@ -128,7 +128,7 @@ class ProbeCapTests(unittest.IsolatedAsyncioTestCase):
         self.settings["worker_probe_concurrency"] = 1
         workers = [{"id": f"w{i}", "name": f"W{i}", "type": "local", "port": 8190 + i, "enabled": True}
                    for i in range(3)]
-        self.q.load_config = lambda: {"workers": workers, "settings": self.settings}
+        self.q.load_execution_config = lambda _ids: {"workers": workers, "settings": self.settings}
         state = {"now": 0, "peak": 0}
 
         async def ws_check(worker):
@@ -142,4 +142,3 @@ class ProbeCapTests(unittest.IsolatedAsyncioTestCase):
         self.select_idle_worker.return_value = (None, 1)  # everyone busy: run waits
         await self._run()
         self.assertEqual(state["peak"], 1)
-

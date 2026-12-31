@@ -18,6 +18,12 @@ import aiohttp
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
+from ...utils.media_paths import (
+    MediaRootsUnavailable,
+    is_within_media_roots,
+    resolved_media_roots,
+)
+
 
 MAX_INPUT_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_INPUT_TOTAL_BYTES = 10_000_000
@@ -45,30 +51,15 @@ class ServerlessMediaError(ValueError):
 
 
 def _folder_roots(folder_paths):
-    roots = {}
-    for kind, getter_name in (
-        ("input", "get_input_directory"),
-        ("output", "get_output_directory"),
-        ("temp", "get_temp_directory"),
-    ):
-        getter = getattr(folder_paths, getter_name, None)
-        if not callable(getter):
-            raise ServerlessMediaError("ComfyUI media directories are unavailable")
-        try:
-            roots[kind] = Path(getter()).resolve(strict=True)
-        except Exception:
-            raise ServerlessMediaError("ComfyUI media directories are unavailable") from None
-    return roots
+    try:
+        roots = resolved_media_roots(folder_paths, strict=True)
+    except MediaRootsUnavailable:
+        raise ServerlessMediaError("ComfyUI media directories are unavailable") from None
+    return {kind: Path(root) for kind, root in roots.items()}
 
 
 def _inside_roots(path, roots):
-    for root in roots.values():
-        try:
-            path.relative_to(root)
-            return True
-        except ValueError:
-            continue
-    return False
+    return is_within_media_roots(path, roots)
 
 
 def _normalize_media_reference(value):

@@ -31,7 +31,7 @@ def _identity(value):
 def resolve_serverless_workers(config, requested_ids):
     """Return pool configurations, never jobs_per_run-expanded participants.
 
-    None means enabled defaults; an explicit selection includes disabled pools.
+    None means enabled defaults; explicit selection cannot switch on paid work.
     Direct worker IDs may coexist in that selection and are left to their own
     resolver. Unknown, duplicate configured and malformed identities fail closed.
     """
@@ -62,6 +62,8 @@ def resolve_serverless_workers(config, requested_ids):
             continue
         if str(worker.get("type") or "").strip().lower() != "serverless":
             continue
+        if worker.get("enabled") is not True:
+            raise ValueError(f"Serverless pool {wid} is disabled; enable it or remove it from the selection")
         clean = validate_serverless_worker(worker)
         _identity(wid)
         if clean.get("media_profile") != contract.PROFILE:

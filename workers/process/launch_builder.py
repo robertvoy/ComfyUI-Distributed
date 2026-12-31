@@ -1,10 +1,10 @@
 import glob
 import hashlib
 import os
-import shlex
 import shutil
 
 from ...utils.logging import debug_log
+from ...utils.worker_policy import launch_args
 from ...utils.process import get_python_executable
 
 
@@ -37,7 +37,6 @@ class LaunchCommandBuilder:
             return []
 
         inherited = []
-        self._extend_arg(inherited, "--listen", getattr(args, "listen", None))
         self._extend_arg(inherited, "--base-directory", getattr(args, "base_directory", None))
         self._extend_arg(inherited, "--temp-directory", getattr(args, "temp_directory", None))
         self._extend_arg(inherited, "--input-directory", getattr(args, "input_directory", None))
@@ -176,18 +175,11 @@ class LaunchCommandBuilder:
             error_msg += "3. Ensure the custom node is installed in the correct location\n"
             raise RuntimeError(error_msg)
 
-        if worker_config.get("extra_args"):
-            raw_args = worker_config["extra_args"].strip()
-            if raw_args:
-                extra_args_list = shlex.split(raw_args)
-                forbidden_chars = set(";|>&<`$()[]{}*!?")
-                for arg in extra_args_list:
-                    if any(char in forbidden_chars for char in arg):
-                        forbidden = "".join(forbidden_chars)
-                        raise ValueError(f"Invalid characters in extra_args: {arg}. Forbidden: {forbidden}")
-                cmd.extend(extra_args_list)
-
-        if int(self._arg_value(cmd, "--port")) != int(worker_config["port"]):
-            raise ValueError("extra_args must not override the configured worker port; set the port in the UI/config instead")
+        worker_args = launch_args(worker_config)
+        # Newer ComfyUI cores removed --normalvram. Their default is normal;
+        # keep passing the explicit option on older cores that still accept it.
+        if "--normalvram" in worker_args and not hasattr(current_args, "normalvram"):
+            worker_args.remove("--normalvram")
+        cmd.extend(worker_args)
         self._add_worker_database(cmd, worker_config, comfy_root)
         return cmd

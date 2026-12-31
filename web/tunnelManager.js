@@ -42,7 +42,14 @@ export function updateTunnelUIElements(extension, isRunning, isStarting) {
     if (elements.url) {
         const url = extension.tunnelStatus?.public_url;
         if (url) {
-            elements.url.innerHTML = `<a href="${url}" target="_blank" style="color: #eee; text-decoration: none;">${url}</a>`;
+            elements.url.textContent = url;
+            if (/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(url)) {
+                const link = document.createElement("a");
+                link.textContent = link.href = url;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                elements.url.replaceChildren(link);
+            }
         } else {
             elements.url.textContent = status === "starting" ? "Requesting public URL..." : "No tunnel active";
         }
@@ -109,7 +116,12 @@ export async function handleTunnelToggle(extension, button) {
         return;
     }
 
-    // Start tunnel
+    if (!extension.config?.worker_policy?.allow_tunnel) {
+        extension.ui.showToast(extension.app, "warn", "Needs approval",
+            "The machine owner must set allow_tunnel to true in workers.json, then refresh permissions.", 6000);
+        return;
+    }
+    if (!globalThis.confirm("Create a public URL to this ComfyUI server? Anyone with the URL may be able to use the server. Stop the tunnel when finished.")) return;
     setStatus("starting");
     if (button) {
         button.innerHTML = `<span class="tunnel-spinner"></span> Starting...`;

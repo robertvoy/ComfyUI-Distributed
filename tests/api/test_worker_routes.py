@@ -110,7 +110,7 @@ def _load_worker_routes_module():
     sys.modules[f"{package_name}.api"] = api_pkg
 
     utils_pkg = types.ModuleType(f"{package_name}.utils")
-    utils_pkg.__path__ = []
+    utils_pkg.__path__ = [str(module_path.parents[1] / "utils")]
     sys.modules[f"{package_name}.utils"] = utils_pkg
 
     workers_pkg = types.ModuleType(f"{package_name}.workers")

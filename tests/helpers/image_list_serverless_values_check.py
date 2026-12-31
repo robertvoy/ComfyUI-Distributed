@@ -114,9 +114,9 @@ async def check(base):
             valid = await execution.validate_prompt(request_id, native, targets)
             assert valid[0], valid
             executor = execution.PromptExecutor(ps, cache_args={'ram': 0, 'ram_inactive': 0}, asset_manager=assets)
-            await asyncio.to_thread(executor.execute, native, request_id, {}, targets)
-            assert executor.success, executor.status_messages
-            return executor.history_result
+            run = await asyncio.to_thread(executor.execute, native, request_id, {}, targets) or executor
+            assert run.success, run.status_messages
+            return run.history_result
 
         async def fetch(artifact):
             transport = artifact['transport']

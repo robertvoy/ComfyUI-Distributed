@@ -99,6 +99,7 @@ class ImageListMediaSyncDeadlineTest(unittest.TestCase):
         sys.modules["_image_list_boundaries.utils.logging"].debug_log = harness.logs.append
         sys.modules["_image_list_boundaries.utils.trace_logger"] = types.SimpleNamespace(
             trace_debug=lambda *args: None, trace_info=lambda *args: None)
+        sys.modules["_image_list_boundaries.utils"].__path__ = [str(ROOT / "utils")]
         sys.modules[name] = media
         spec.loader.exec_module(media)
         media.fetch_worker_path_separator = AsyncMock(return_value="/")
@@ -135,7 +136,9 @@ class ImageListMediaSyncDeadlineTest(unittest.TestCase):
                     return str(root / "output" / filename[:-len(" [output]")])
                 return str(root / "input" / filename)
 
-            sys.modules["folder_paths"] = types.SimpleNamespace(get_annotated_filepath=resolve)
+            sys.modules["folder_paths"] = types.SimpleNamespace(
+                get_annotated_filepath=resolve, get_input_directory=lambda: str(root / "input"),
+                get_output_directory=lambda: str(root / "output"), get_temp_directory=lambda: str(root / "temp"))
             try:
                 try:
                     await harness.rt.run_image_list_job(harness.create(1))

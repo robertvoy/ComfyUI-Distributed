@@ -106,7 +106,7 @@ class OrchestrationQueueCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.patch.stop)
         self.worker = {"id": "w1", "name": "Worker", "type": "local", "host": "localhost",
                        "port": 8189, "enabled": True}
-        self.q.load_config = lambda: {"workers": [self.worker], "settings": {"master_delegate_only": False}}
+        self.q.load_execution_config = lambda _ids: {"workers": [self.worker], "settings": {"master_delegate_only": False}}
         self.q.select_active_workers = AsyncMock(side_effect=lambda workers, _ws, delegate, **kw: (workers, delegate))
         self.q.queue_prompt_payload = AsyncMock(return_value={"prompt_id": "master-prompt", "number": 1})
         self.q.dispatch_worker_prompt = AsyncMock()

@@ -57,7 +57,7 @@ def _load_job_routes_module():
     sys.modules[f"{package_name}.api"] = api_pkg
 
     utils_pkg = types.ModuleType(f"{package_name}.utils")
-    utils_pkg.__path__ = []
+    utils_pkg.__path__ = [str(module_path.parents[1] / "utils")]
     sys.modules[f"{package_name}.utils"] = utils_pkg
     _register_real_transfer_codec(package_name, utils_pkg)
 
@@ -260,6 +260,19 @@ class DistributedQueueEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.payload.get("number"), 42)
         self.assertEqual(response.payload.get("node_errors"), {})
         self.assertTrue(response.payload.get("auto_prepare_supported"))
+
+    async def test_selection_errors_are_not_retryable_server_failures(self):
+        request = _FakeRequest({"prompt": {"1": {"class_type": "Node"}},
+                                "enabled_worker_ids": ["w1"], "client_id": "client-1"})
+        for error, status in [(ValueError("unknown ID"), 400),
+                              (job_routes.WorkerPermissionError("owner approval required"), 403),
+                              (RuntimeError("worker unavailable"), 500)]:
+            with self.subTest(status=status), patch.object(
+                job_routes, "orchestrate_distributed_execution", new=AsyncMock(side_effect=error)
+            ):
+                response = await job_routes.distributed_queue_endpoint(request)
+                self.assertEqual(response.status, status)
+                self.assertIn(str(error), response.payload["message"])
 
     async def test_distributed_queue_missing_prompt_returns_400(self):
         request = _FakeRequest(

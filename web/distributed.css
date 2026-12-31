@@ -425,3 +425,10 @@
     font-size: 11px;
     color: var(--dist-log-modal-status);
 }
+.dist-permissions { margin: 4px 0 12px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.dist-permissions summary { cursor: pointer; font-weight: 600; }
+.dist-permissions textarea { width: 100%; box-sizing: border-box; font: 11px/1.4 monospace; }
+.dist-permissions button { margin: 6px 6px 0 0; padding: 5px 8px; border-radius: 4px; cursor: pointer; }
+.dist-worker-recipient { display: flex; flex-wrap: wrap; gap: 3px 10px; margin: 9px 0 5px; font-size: 12px; line-height: 1.4; }
+.dist-worker-recipient span { overflow-wrap: anywhere; opacity: .84; }
+.dist-needs-review { color: var(--p-orange-400, #d98832); }

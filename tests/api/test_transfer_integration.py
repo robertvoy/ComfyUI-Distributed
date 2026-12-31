@@ -89,7 +89,8 @@ async def _run_transfer(job_routes, collector_module, images, fmt, *, client_max
     error = None
     try:
         async with aiohttp.ClientSession() as session:
-            async def _get_session():
+            async def _get_session(*, purpose):
+                assert purpose == "callback"
                 return session
 
             collector_module.get_client_session = _get_session
@@ -190,7 +191,8 @@ def test_worker_to_master_over_real_http(fmt):
         port = site._server.sockets[0].getsockname()[1]
 
         async with aiohttp.ClientSession() as session:
-            async def _get_session():
+            async def _get_session(*, purpose):
+                assert purpose == "callback"
                 return session
 
             collector_module.get_client_session = _get_session

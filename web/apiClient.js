@@ -40,6 +40,7 @@ export function createApiClient(baseUrl) {
                 };
                 const response = await fetch(`${normalizedBaseUrl}${endpoint}`, {
                     ...options,
+                    redirect: "error",
                     headers,
                 });
                 
@@ -63,37 +64,6 @@ export function createApiClient(baseUrl) {
         throw lastError;
     };
 
-    const requestUrl = async (
-        url,
-        options = {},
-        { retries = TIMEOUTS.MAX_RETRIES, retry = true } = {},
-    ) => {
-        const maxAttempts = retry ? retries : 1;
-        let lastError;
-        let delay = TIMEOUTS.RETRY_DELAY;
-
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
-            try {
-                const response = await fetch(url, options);
-                if (!response.ok) {
-                    throw await errorFromResponse(response);
-                }
-                return await response.json();
-            } catch (error) {
-                lastError = error;
-                console.log(`API Error (attempt ${attempt + 1}/${maxAttempts}): ${url} - ${error.message}`);
-                if (!isRetryableError(error)) {
-                    break;
-                }
-                if (attempt < maxAttempts - 1) {
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                    delay *= 2;
-                }
-            }
-        }
-        throw lastError;
-    };
-    
     return {
         // Config endpoints
         async getConfig() {
@@ -200,17 +170,22 @@ export function createApiClient(baseUrl) {
             }, { retry: false });
         },
 
-        async probeWorker(workerUrl, timeoutMs = TIMEOUTS.STATUS_CHECK, signal = null) {
-            const normalizedWorkerUrl = normalizeWorkerUrl(workerUrl);
+        async probeWorker(workerId, timeoutMs = TIMEOUTS.STATUS_CHECK, signal = null) {
+            const master = workerId === null;
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
             const effectiveSignal = signal
                 ? AbortSignal.any([controller.signal, signal])
                 : controller.signal;
             try {
-                const response = await fetch(`${normalizedWorkerUrl}/prompt`, {
-                    method: 'GET',
-                    mode: 'cors',
+                const path = master ? '/prompt' : '/distributed/worker_action';
+                const response = await fetch(`${normalizedBaseUrl}${path}`, {
+                    method: master ? 'GET' : 'POST',
+                    redirect: 'error',
+                    ...(!master && {
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ worker_id: String(workerId), action: 'probe' }),
+                    }),
                     cache: 'no-store',
                     signal: effectiveSignal,
                 });
@@ -251,13 +226,9 @@ export function createApiClient(baseUrl) {
             }
         },
 
-        async dispatchToWorker(workerUrl, promptPayload) {
-            const normalizedWorkerUrl = normalizeWorkerUrl(workerUrl);
-            return requestUrl(`${normalizedWorkerUrl}/prompt`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                mode: 'cors',
-                body: JSON.stringify(promptPayload),
+        async workerAction(workerId, action) {
+            return request('/distributed/worker_action', {
+                method: 'POST', body: JSON.stringify({ worker_id: String(workerId), action }),
             }, { retry: false });
         },
         
@@ -266,34 +237,6 @@ export function createApiClient(baseUrl) {
             return request('/distributed/network_info');
         },
         
-        // Status checking (with timeout)
-        async checkStatus(url, timeout = TIMEOUTS.DEFAULT_FETCH) {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), timeout);
-            
-            try {
-                const response = await fetch(url, {
-                    method: 'GET',
-                    mode: 'cors',
-                    signal: controller.signal
-                });
-                clearTimeout(timeoutId);
-                
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                return await response.json();
-            } catch (error) {
-                clearTimeout(timeoutId);
-                throw error;
-            }
-        },
-        
-        // Batch status checking
-        async checkMultipleStatuses(urls) {
-            return Promise.allSettled(
-                urls.map(url => this.checkStatus(url))
-            );
-        },
-
         // Cloudflare tunnel management
         async startTunnel() {
             return request('/distributed/tunnel/start', {

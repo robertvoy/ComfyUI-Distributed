@@ -10,7 +10,7 @@ def _load_network_module():
 
     package_name = "dist_utils_testpkg"
     package_module = types.ModuleType(package_name)
-    package_module.__path__ = []  # mark as package
+    package_module.__path__ = [str(module_path.parent)]
     sys.modules[package_name] = package_module
 
     logging_module = types.ModuleType(f"{package_name}.logging")
@@ -53,6 +53,9 @@ def _load_network_module():
 
 
 network = _load_network_module()
+# These unit tests isolate formatting. Real authorization runs in test_worker_transport.
+network.require_current = lambda worker: None
+network.require_callback = lambda address, **kw: None
 
 
 class NetworkHelpersTests(unittest.TestCase):

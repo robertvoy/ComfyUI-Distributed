@@ -3,7 +3,6 @@
 import asyncio
 import threading
 import os
-import shutil
 import subprocess
 import time
 
@@ -133,6 +132,8 @@ class CloudflareTunnelManager:
 
     async def start_tunnel(self):
         self._refuse_in_worker()
+        from ..worker_policy import require_tunnel
+        require_tunnel()
         async with self._lock:
             if self.process and self.process.poll() is None:
                 return {
@@ -147,7 +148,9 @@ class CloudflareTunnelManager:
                 # Already holding the lock: use the lock-free variant (the lock is not reentrant).
                 await self._stop_off_loop()
 
+            require_tunnel()
             binary = await asyncio.to_thread(ensure_binary)
+            require_tunnel()
             self.binary_path = binary
             port = get_server_port()
             self.status = "starting"
@@ -175,6 +178,7 @@ class CloudflareTunnelManager:
 
             debug_log(f"Starting cloudflared: {' '.join(cmd)}")
             try:
+                require_tunnel()
                 self.process = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
@@ -361,7 +365,7 @@ class CloudflareTunnelManager:
             "pid": pid,
             "log_file": self.log_file,
             "last_error": self.last_error or self._reader.get_last_error(),
-            "binary_path": self.binary_path or shutil.which("cloudflared"),
+            "binary_path": self.binary_path,
             "recent_logs": self._reader.get_recent_logs()[-20:],
             "previous_master_host": self.previous_master_host,
         }

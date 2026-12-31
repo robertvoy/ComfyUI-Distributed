@@ -168,13 +168,17 @@ class ProcessLifecycle:
             # PromptServer assigns its port. Still reserve the configured port.
             from comfy.cli_args import args
             master_port = args.port
+        from ...utils.worker_policy import require_launch
+        worker_config = dict(worker_config)
         validate_worker_port(worker_config, master_port, config.get("workers", []))
+        require_launch(worker_config)
 
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(worker_config.get("cuda_device", 0))
         env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
         env["COMFYUI_MASTER_PID"] = str(os.getpid())
         env["COMFYUI_IS_WORKER"] = "1"
+        env["COMFYUI_DISTRIBUTED_PARENT"] = f"http://127.0.0.1:{int(master_port)}"
 
         cmd = self._manager.build_launch_command(worker_config, comfy_root)
         cwd = comfy_root
@@ -216,6 +220,7 @@ class ProcessLifecycle:
             else:
                 monitored_cmd = cmd
 
+            require_launch(worker_config)
             if platform.system() == "Windows":
                 create_no_window = 0x08000000
                 process = subprocess.Popen(

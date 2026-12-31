@@ -11,14 +11,32 @@ from unittest.mock import AsyncMock, patch
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "dist_serverless_media_testpkg"
 MODULE_PATH = ROOT / "api" / "orchestration" / "serverless_media.py"
 
 
 def load_module():
-    spec = importlib.util.spec_from_file_location("dist_serverless_media_test", MODULE_PATH)
+    for mod_name in list(sys.modules):
+        if mod_name == PACKAGE or mod_name.startswith(f"{PACKAGE}."):
+            del sys.modules[mod_name]
+    for suffix in ("", ".api", ".api.orchestration", ".utils"):
+        package = types.ModuleType(PACKAGE + suffix)
+        package.__path__ = []
+        sys.modules[PACKAGE + suffix] = package
+
+    media_paths_spec = importlib.util.spec_from_file_location(
+        f"{PACKAGE}.utils.media_paths", ROOT / "utils" / "media_paths.py"
+    )
+    media_paths_module = importlib.util.module_from_spec(media_paths_spec)
+    sys.modules[f"{PACKAGE}.utils.media_paths"] = media_paths_module
+    media_paths_spec.loader.exec_module(media_paths_module)
+    sys.modules[f"{PACKAGE}.utils"].media_paths = media_paths_module
+
+    name = f"{PACKAGE}.api.orchestration.serverless_media"
+    spec = importlib.util.spec_from_file_location(name, MODULE_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -192,6 +210,40 @@ class ServerlessMediaInputTests(unittest.IsolatedAsyncioTestCase):
         workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": "link.png"}}}
 
         with self.assertRaises(media.ServerlessMediaError):
+            await media.prepare_images(workflow)
+
+    async def test_accepts_symlink_to_allowed_root_and_absolute_path_inside_root(self):
+        payload = png_bytes(color=(10, 20, 30))
+        target = self.paths.output / "target.png"
+        target.write_bytes(payload)
+        try:
+            (self.paths.input / "alias.png").symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+        workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": "alias.png"}}}
+        packed = await media.prepare_images(workflow)
+        self.assertEqual(base64.b64decode(packed[0]["image"]), payload)
+
+        absolute = self.paths.output / "absolute.png"
+        absolute.write_bytes(payload)
+        workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": str(absolute)}}}
+        packed = await media.prepare_images(workflow)
+        self.assertEqual(base64.b64decode(packed[0]["image"]), payload)
+
+    async def test_rejects_prefix_sibling_of_allowed_root(self):
+        sibling = Path(self.tempdir.name) / "input-other"
+        sibling.mkdir()
+        source = sibling / "outside.png"
+        source.write_bytes(png_bytes())
+        workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": str(source)}}}
+        with self.assertRaises(media.ServerlessMediaError):
+            await media.prepare_images(workflow)
+
+    async def test_reports_unavailable_media_directories(self):
+        (self.paths.input / "cat.png").write_bytes(png_bytes())
+        del self.folder_paths.get_temp_directory
+        workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": "cat.png"}}}
+        with self.assertRaisesRegex(media.ServerlessMediaError, "unavailable"):
             await media.prepare_images(workflow)
 
     async def test_rejects_individual_and_aggregate_input_size_overages(self):

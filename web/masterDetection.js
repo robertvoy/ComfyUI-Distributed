@@ -64,11 +64,15 @@ export async function detectMasterIP(extension) {
                     const worker = {
                         id: generateUUID(),
                         name: `Worker ${workerNum}`,
+                        type: "local",
                         host: isRunpod ? null : "localhost",
                         port: workerPorts[portOffset],
                         cuda_device: i,
                         enabled: true,
-                        extra_args: isRunpod ? "--listen" : "",
+                        allow_lan: isRunpod,
+                        vram_mode: "default",
+                        disable_smart_memory: false,
+                        extra_args: "",
                     };
                     newWorkers.push(worker);
                     workerNum += 1;
@@ -95,6 +99,7 @@ export async function detectMasterIP(extension) {
                         extension.log(`Error saving auto-population flag: ${error.message}`, "error");
                     }
 
+                    await extension.loadConfig?.();
                     extension.log(`Auto-populated ${newWorkers.length} workers and saved config`, "info");
 
                     if (extension.app.extensionManager?.toast) {
@@ -133,7 +138,7 @@ export async function detectMasterIP(extension) {
                 extension.app.extensionManager.toast.add({
                     severity: "info",
                     summary: "Runpod Auto-Configuration",
-                    detail: `Master host set to ${runpodHost} with --listen flag for workers`,
+                    detail: `Master host set to ${runpodHost}; worker LAN access is suggested and needs owner approval`,
                     life: 5000,
                 });
             }

@@ -27,7 +27,7 @@ def load_modules():
     modules["server"] = module("server", PromptServer=types.SimpleNamespace(instance=ps))
     modules[PKG + ".utils.logging"] = module("logging", debug_log=lambda *a: None, log=lambda *a: None)
     modules[PKG + ".utils.trace_logger"] = module("trace_logger", trace_debug=lambda *a: None)
-    modules[PKG + ".utils.config"] = module("config", load_config=lambda: {})
+    modules[PKG + ".utils.config"] = module("config", load_config=lambda: {}, load_execution_config=lambda _ids: {})
     modules[PKG + ".utils.async_helpers"] = module("async_helpers", queue_prompt_payload=AsyncMock(), prepare_prompt_payload=AsyncMock(return_value=None))
     modules[PKG + ".utils.network"] = module("network", build_master_url=lambda **k: "http://master", build_master_callback_url=lambda *a, **k: "http://master")
     modules[PKG + ".api.orchestration.dispatch"] = module("dispatch", dispatch_worker_prompt=AsyncMock(), select_active_workers=AsyncMock(), select_least_busy_worker=AsyncMock())
@@ -48,7 +48,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
         self.pool = {"id": "pool", "name": "Runpod", "type": "serverless", "provider": "runpod", "endpoint_id": "endpoint", "enabled": True, "jobs_per_run": 2, "concurrency": 1, "timeout_seconds": 30}
-        self.q.load_config = lambda: {"workers": [self.pool], "settings": {"master_delegate_only": True}}
+        self.q.load_execution_config = lambda _ids: {"workers": [self.pool], "settings": {"master_delegate_only": True}}
         self.q.select_active_workers = AsyncMock(side_effect=lambda workers, _ws, delegate, **kw: (workers, delegate))
         self.q.queue_prompt_payload = AsyncMock(return_value={"prompt_id": "master-prompt", "number": 1})
         self.manager = types.SimpleNamespace(start=AsyncMock(), cancel=AsyncMock(), ensure_capacity=lambda _: None)
@@ -158,6 +158,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_pool_excluded(self):
         self.pool["enabled"] = False
         self.assertEqual(self.q._resolve_enabled_workers({"workers": [self.pool]}), [])
+        direct = {"id": "direct", "type": "remote", "enabled": True}
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            self.q._resolve_enabled_workers({"workers": [direct, self.pool]}, ["direct", self.pool["id"]])
 
     async def test_master_validation_failure_submits_no_paid_job(self):
         self.q.queue_prompt_payload.side_effect = ValueError("invalid local graph")

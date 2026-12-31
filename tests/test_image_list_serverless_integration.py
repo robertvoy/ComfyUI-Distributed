@@ -229,7 +229,7 @@ class QueueSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.pool = pool()
         self.peer = {'id': 'peer', 'name': 'Peer', 'type': 'local', 'enabled': True}
         self.config = {'workers': [self.pool], 'settings': {'master_delegate_only': True}}
-        self.q.load_config = lambda: self.config
+        self.q.load_execution_config = lambda _ids: self.config
         self.q.select_active_workers = AsyncMock(side_effect=lambda workers, ws, delegate, **kw: (workers, delegate))
         self.preflight = AsyncMock(side_effect=lambda workers, **kw: {w['id']: True for w in workers})
         sys.modules[PKG + '.api.orchestration.dispatch'].preflight_image_list_workers = self.preflight
@@ -277,10 +277,12 @@ class QueueSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.q.select_active_workers.assert_not_awaited()
         self.q.queue_prompt_payload.assert_not_awaited()
 
-    async def test_disabled_pool_can_be_explicitly_selected(self):
+    async def test_explicit_disabled_pool_is_rejected_before_queue(self):
         self.pool['enabled'] = False
-        await self.queue(enabled_worker_ids=['pool'])
-        self.assertEqual([w['id'] for w in self.q.select_active_workers.await_args.args[0]], ['pool'])
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            await self.queue(enabled_worker_ids=['pool'])
+        self.q.select_active_workers.assert_not_awaited()
+        self.q.queue_prompt_payload.assert_not_awaited()
 
     async def test_explicit_empty_selection_does_not_import_cloud_adapter(self):
         sys.modules[PKG + '.image_list.serverless'] = None

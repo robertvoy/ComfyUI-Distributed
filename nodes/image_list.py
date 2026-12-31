@@ -375,7 +375,7 @@ async def submit_worker_result(callback_url, item_token, context_id, item_index,
         raise RuntimeError("Worker image-list callback URL is missing or invalid")
     import aiohttp
     from ..utils.network import get_client_session
-    session = await get_client_session()
+    session = await get_client_session(purpose="callback")
     payload = {"context_id": context_id, "token": item_token,
                "item_index": item_index, "result": result}
     async with session.post(

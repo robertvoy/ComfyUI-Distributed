@@ -115,7 +115,7 @@ class MasterRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 _resolve_direct_workers_for_image_list=lambda config, ids: self.workers),
             '.api.orchestration.media_sync': types.SimpleNamespace(
                 sync_worker_media=AsyncMock(), fetch_worker_path_separator=AsyncMock(return_value=None)),
-            '.utils.config': types.SimpleNamespace(load_config=lambda: self.config,
+            '.utils.config': types.SimpleNamespace(load_config=lambda: self.config, load_execution_config=lambda _ids: self.config,
                 get_worker_timeout_seconds=lambda: 60,
                 get_image_list_job_timeout_seconds=lambda: self.deadline),
             '.utils.network': types.SimpleNamespace(
@@ -458,7 +458,7 @@ def real_framework_probe(comfy_root):
         raise AssertionError('local boundary used the server loop or /prompt')
     sys.modules[name + '.utils.async_helpers'] = types.SimpleNamespace(run_async_in_server_loop=forbidden)
     config = {'settings': {}}
-    sys.modules[name + '.utils.config'] = types.SimpleNamespace(load_config=lambda: config)
+    sys.modules[name + '.utils.config'] = types.SimpleNamespace(load_config=lambda: config, load_execution_config=lambda _ids: config)
     rt = importlib.import_module(name + '.image_list.runtime')
     local = importlib.import_module(name + '.image_list.local_executor')
     boundary = importlib.import_module(name + '.nodes.image_list')

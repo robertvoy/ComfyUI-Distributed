@@ -120,7 +120,7 @@ def test_worker_png_callback_and_collector_preserve_pixels_and_alpha(
             def post(self, _url, json, timeout):
                 return Response(json)
 
-        async def get_session():
+        async def get_session(**_options):
             return Session()
 
         module.get_client_session = get_session

@@ -74,6 +74,18 @@ describe('image-list queue interception', () => {
         expect(ext.api.queueDistributed).toHaveBeenCalled();
         expect(ext.originalQueuePrompt).not.toHaveBeenCalled();
     });
+    it('does not replace an unavailable paid pool with a local run', async () => {
+        vi.useFakeTimers();
+        const ext = extension([{ id: 'pool', type: 'serverless', media_profile: 'comfy-media-v1' }]);
+        ext.api.getServerlessStatus.mockResolvedValue({ ok: false });
+        setupInterceptor(ext);
+        for (const class_type of ['DistributedCollector', 'DistributedImageListStart']) {
+            expect(await api.queuePrompt(0, { output: { '1': { class_type, inputs: {} } } })).toBeNull();
+        }
+        expect(ext.originalQueuePrompt).not.toHaveBeenCalled();
+        expect(ext.api.queueDistributed).not.toHaveBeenCalled();
+        expect(ext.api.getServerlessStatus).toHaveBeenCalledTimes(2);
+    });
     it('preserves ordinary prompt handling', async () => {
         const ext = extension([]);
         setupInterceptor(ext);

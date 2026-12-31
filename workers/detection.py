@@ -29,12 +29,10 @@ async def is_same_physical_host(worker_config):
         master_machine_id = get_machine_id()
         
         # Fetch worker's machine ID via API
-        host = normalize_host(worker_config.get('host', 'localhost')) or 'localhost'
-        port = worker_config.get('port', 8188)
-        
+        from ..utils.network import build_worker_url
         session = await get_client_session()
         async with session.get(
-            f"http://{host}:{port}/distributed/system_info",
+            build_worker_url(worker_config, "/distributed/system_info"),
             timeout=aiohttp.ClientTimeout(total=5)
         ) as resp:
             if resp.status == 200:
