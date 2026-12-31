@@ -1,149 +1,102 @@
-## Worker Setup Guide
+# Worker Setup Guide
 
-**Master**: The main ComfyUI instance that coordinates and distributes work. This is where you load workflows, manage the queue, and view results.
+Queue workflows on the **master**. Each **worker** runs its part and sends the results back.
 
-**Worker**: A ComfyUI instance that receives and processes tasks from the master. Workers handle just the GPU computation and send results back to the master. You can have multiple workers connected to a single master, each utilizing their own GPU.
+## Types of Workers
 
-<img width="600" src="https://github.com/user-attachments/assets/609c42aa-8a1c-4a3f-939e-f3552fa1d54f" />
+- **[Local](#local-workers)** — another GPU in the same computer.
+- **[Remote](#remote-workers)** — another computer on your LAN or VPN.
+- **[Cloud](#cloud-workers)** — a ComfyUI instance on a rented machine, such as a Runpod Pod.
+- **[Serverless (Runpod)](#serverless-runpod)** — a queue endpoint, not a ComfyUI host you connect to directly.
 
-### Approve workers on the host (1.8)
+<img width="600" alt="Distributed panel showing Local, Remote and Cloud workers" src="https://github.com/user-attachments/assets/609c42aa-8a1c-4a3f-939e-f3552fa1d54f" />
 
-Before using a saved or discovered worker, [approve it on the host](worker-permissions.md). Skip this step for master-only runs.
+For Local, Remote and Cloud, [install the same Distributed version](../README.md#installation) on every ComfyUI instance. Models and custom nodes don't sync automatically.
 
-### Master participation modes
+## Approve workers on the host (1.8)
 
-The master can either contribute GPU work or stay in **orchestrator-only** mode:
+Saving or discovering a worker doesn't approve it. [Review worker permissions on the host](worker-permissions.md), then click **Refresh permissions**. **Ready** means approved and enabled, not necessarily online.
 
-- **Participating**: Master renders alongside workers, useful when you want every available GPU.
-- **Orchestrator-only**: Master sends jobs to selected workers but skips local rendering. Enable this by opening the Distributed panel and unchecking the master toggle. The master card will display *“Master disabled: running as orchestrator only.”*
-- **Fallback**: If orchestrator-only is enabled but no workers remain selected, the master automatically re-enables execution to guarantee the workflow still runs. The UI shows a green *“Master fallback execution active”* badge so you know work is executing locally again.
-
-### Types of Workers
-
-- **Local workers**: Additional GPUs on the same machine as the master
-- **Remote workers**: GPUs on different computers within your network
-- **Cloud workers**: GPUs hosted on cloud services like Runpod
+**Master only?** Leave the master on and switch off all worker cards, including any discovered automatically. No permissions file is needed.
 
 ## Local workers
 
-<img align="right" width="200" src="https://github.com/user-attachments/assets/651e4912-7c23-4e32-bd88-250f5175e129" />
+<img align="right" width="160" alt="" src="https://github.com/user-attachments/assets/651e4912-7c23-4e32-bd88-250f5175e129" />
 
-> These are added automatically on first launch, but you can add them manually if you need to.
+1. Open **Distributed** in the sidebar. Use the card created for each extra GPU on first setup.
+2. Missing a GPU? Choose **Add New Worker → Local**. Enter a name, a **CUDA Device** index from `nvidia-smi` other than the master's and an unused **Port**.
+3. Check **VRAM mode** and leave **Allow LAN** off for same-machine use. Save any changes.
+4. To start it from the panel, [approve the profile](worker-permissions.md) with `launch: true`. Refresh permissions, enable the worker and click **Launch**.
 
-
-📺 [Watch Tutorial](https://youtu.be/p6eE3IlAbOs?si=K7Km0_flmPHwRQwz&t=43)
-
-1. **Open** the Distributed GPU panel.
-2. **Click** "Add Worker" in the UI.
-3. **Configure** your local worker:
-   - **Name**: A descriptive name for the worker (e.g., "Studio PC 1")
-   - **Port**: A unique port number for this worker (e.g., 8189, 8190...).
-   - **CUDA Device**: The GPU index from `nvidia-smi` (e.g., 0, 1).
-   - **Launch settings**: choose VRAM mode and memory options. Leave LAN access off unless required.
-4. **Save**, [approve the profile on the host](worker-permissions.md), then launch the local worker.
+[Local tutorial](https://youtu.be/p6eE3IlAbOs?si=K7Km0_flmPHwRQwz&t=43) · [Check your first run](#check-your-first-run)
 
 ## Remote workers
 
-<img align="right" width="200"  src="https://github.com/user-attachments/assets/84291921-c44e-4556-94f2-a3b16500f4f9" />
+<img align="right" width="160" alt="" src="https://github.com/user-attachments/assets/84291921-c44e-4556-94f2-a3b16500f4f9" />
 
+Both machines must reach each other. Example on a trusted LAN:
 
-> ComfyUI instances running on completely different computers on your network. These allow you to harness GPU power from other machines. Remote workers must be manually started on their respective computers and are connected via IP address.
+- **Jobs:** the master connects to the worker at `http://192.168.1.20:8188`.
+- **Results:** the worker calls back to the master at `http://192.168.1.10:8188`.
 
-📺 [Watch Tutorial](https://youtu.be/p6eE3IlAbOs?si=Oxj3EzPyf4jKDvfG&t=140)
+Replace these addresses and ports with yours. Don't use `localhost` for the other computer.
 
-**On the Remote Worker Machine:**
-1. **Launch** ComfyUI on the required trusted interface and approve the master callback on this worker.
-   - This ComfyUI instance will serve as a worker for your main master.
-2. *Optionally* add additional local workers on this machine if it has multiple GPUs:
-   - Access the Distributed GPU panel in this ComfyUI instance
-   - Add workers for any additional GPUs (if they haven't been added automatically)
-   - Approve **Allow LAN access** for workers that require it
-   - Launch them
-3. **Restrict** access to the master for the ComfyUI port (e.g., 8188) and any additional worker ports (e.g., 8189, 8190) in the firewall.
-  
-**On the Main Machine:**
-1. **Launch** ComfyUI and configure its reachable return address.
-2. **Open** the Distributed GPU panel (sidebar on the left).
-3. **Click** "Add Worker."
-4. **Choose** "Remote".
-5. **Configure** your remote worker:
-   - **Name**: A descriptive name for the worker (e.g., "Server Rack GPU 0")
-   - **Host**: The remote worker's IP address.
-   - **Port**: The port number used when launching ComfyUI on the remote master/worker (e.g., 8188).
-6. **Save** and [approve the exact worker destination and callback](worker-permissions.md#returning-results).
-  
+1. **On both machines**, restrict ComfyUI to trusted peers in the firewall. Start each instance on loopback and its own private address. For the example worker, add `--listen 127.0.0.1,192.168.1.20 --port 8188` to its launch command.
+2. **On the master**, open the master card, set **Host** to `http://192.168.1.10:8188` and save.
+3. Choose **Add New Worker → Remote**. Enter a name, **Host** `192.168.1.20` and **Port** `8188`. Save.
+4. [Approve the worker address on the master and the callback on both machines](worker-permissions.md#returning-results). Refresh permissions and enable the worker.
+
+**More GPUs?** Start one worker per extra GPU on the remote computer. **Allow LAN** listens on all IPv4 interfaces, so restrict access first. On the original master, add a separate Remote card for each port (e.g. `8191` and `8192` on `192.168.1.20`). Repeat the approvals for each.
+
+[Remote tutorial](https://youtu.be/p6eE3IlAbOs?si=Oxj3EzPyf4jKDvfG&t=140) · [Check your first run](#check-your-first-run)
+
 ## Cloud workers
 
-<img align="right" width="200"  src="https://github.com/user-attachments/assets/a053f3ae-22f0-4e1c-8f2e-f26a1f660adf" />
+<img align="right" width="160" alt="" src="https://github.com/user-attachments/assets/a053f3ae-22f0-4e1c-8f2e-f26a1f660adf" />
 
-> ComfyUI instances running on a cloud service like Runpod. 
+> **Keep both ends private.** A Cloudflare Quick Tunnel or public Runpod proxy can expose the entire ComfyUI service. HTTPS encrypts traffic but doesn't decide who can connect. Worker permissions don't authenticate callers.
 
-For faster result transfers and lower bandwidth usage, see [Compressed Result Transfer](compressed-result-transfer.md).
+Use a private network or protected tunnel in both directions. For HTTP over a VPN, choose [Remote](#remote-workers) instead of Cloud.
 
 ### Deploy Cloud Worker on Runpod
 
-📺 [Watch Tutorial](https://www.youtube.com/watch?v=wxKKWMQhYTk)
+1. On [Runpod](https://get.runpod.io/0bw29uf3ug0p), select the [ComfyUI Distributed Pod template](https://console.runpod.io/deploy?template=m21ynvo8yo&ref=0bw29uf3ug0p) or your own image. Check its CUDA requirements, VRAM and exposed ports before deploying.
+2. Optional: mount a [network volume](https://docs.runpod.io/pods/storage/create-network-volumes) at `/workspace` to keep models between Pods. Storage charges continue after you terminate the Pod.
+3. Deploy the Pod. In JupyterLab, check the Distributed version, install any missing custom nodes and put models in the matching folders under `/workspace/ComfyUI/models/`. Restart ComfyUI after installing nodes.
+4. [Connect the worker](#connect-the-cloud-worker). When finished, save your results and stop or terminate the Pod.
 
-**On Runpod:**
-> If using your own template, bind ComfyUI to the protected Pod interface and clone `ComfyUI-Distributed` into `custom_nodes`. ⚠️ **Required!**
+For gated models, current `comfy-cli` reads [HF_API_TOKEN](https://huggingface.co/settings/tokens) and [CIVITAI_API_TOKEN](https://civitai.com/user/account) from the environment. Use secrets and remove token-setting flags from [generated scripts](model-download-script.md) to avoid storing keys in the CLI configuration.
 
-1. Register a [Runpod](https://get.runpod.io/0bw29uf3ug0p) account.
-2. On Runpod, go to Storage > New Network Volume and create a volume that will store the models you need. Start with 40 GB, you can always add more later. Learn more [about Network Volumes](https://docs.runpod.io/pods/storage/create-network-volumes).
-3. Use the [ComfyUI Distributed Pod](https://console.runpod.io/deploy?template=m21ynvo8yo&ref=0bw29uf3ug0p) template.
-4. Make sure your Network Volume is mounted and choose a suitable GPU.
-> ⚠️ To use the ComfyUI Distributed Pod template, you will need to filter instances by CUDA 12.8 (add filter in Additional Filters).
-6. Press Edit Template to configure the pod's Environment Variables:
-	- CIVITAI_API_TOKEN: [get your token here](https://civitai.com/user/account)
-	- HF_API_TOKEN: [get your token here](https://huggingface.co/settings/tokens)
-	- SAGE_ATTENTION: optional optimisation (set to true/false)
-5. Deploy your pod.
-6. Connect to your pod using JupyterLabs. This gives us access to the pod's file system.
-7. Download models into `/workspace/ComfyUI/models/` (these will remain on your network drive even after you terminate the pod). Example commands below:
-```
-# Download from CivitAI
-comfy model download --url https://civitai.com/api/download/models/1759168 --relative-path /workspace/ComfyUI/models/checkpoints --set-civitai-api-token $CIVITAI_API_TOKEN
-# Download model from Hugging Face
-comfy model download --url https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/flux1-dev.safetensors --relative-path /workspace/ComfyUI/models/unet --set-hf-api-token $HF_API_TOKEN
-```
-> ℹ️ Use [this guide](model-download-script.md) to make this process easy. It will generate a shell script that automatically downloads the models for a given workflow.
-9. Access ComfyUI through the Runpod URL.
-10. Download any additional custom nodes you need using the ComfyUI Manager.
-
-**On the Main Machine:**
-1. Configure a protected return URL using a [managed or external tunnel](worker-permissions.md#public-tunnels).
-2. Copy the active return origin and approve it on the worker.
-3. **Launch** ComfyUI and configure its reachable return address.
-4. **Open** the Distributed GPU panel (sidebar on the left).
-5. **Edit** the Master's settings to change the host address to the approved return origin.
-6. **Click** "Add Worker."
-7. **Choose** "Cloud".
-8. **Configure** your cloud worker:
-	- **Host**: The ComfyUI Runpod address. For example: `wcegfo9tbbml9l-8188.proxy.runpod.net`
-	- **Port**: 443
-9. **Save** and [approve the exact worker destination and callback](worker-permissions.md#returning-results).
-
----
+[Runpod tutorial](https://www.youtube.com/watch?v=wxKKWMQhYTk) — follow the current security and permission steps here instead of exposing a public URL.
 
 ### Deploy Cloud Worker on Other Platforms
 
-**On the Cloud Worker machine:**
-   - Your cloud worker container needs to have the same models and custom nodes as the workflow you want to run on your local machine.
-   - If your cloud platform doesn't provide a secure connection, use Cloudflare to create a tunnel for the worker. Each GPU needs their own tunnel for their respective port.
-	- For example: `./cloudflared tunnel --url http://localhost:8188`
-1. **Launch** ComfyUI on the required trusted interface and approve the master callback on this worker.
-2. **Add** workers in the UI panel if the cloud machine has more than one GPU.
-   - Approve **Allow LAN access** on each worker that needs it.
-   - Then launch them.
-  
-**On the Main Machine:**
-1. Configure a protected return URL using a [managed or external tunnel](worker-permissions.md#public-tunnels).
-2. Copy the active return origin and approve it on the worker.
-3. **Launch** ComfyUI and configure its reachable return address.
-4. **Open** the Distributed GPU panel (sidebar on the left).
-5. **Edit** the Master's host address and replace it with the approved return origin.
-6. **Click** "Add Worker."
-7. **Choose** "Cloud".
-8. **Configure** your cloud worker:
-   - **Host**: The remote worker's IP address/domain
-   - **Port**: 443
-9. **Save** and [approve the exact worker destination and callback](worker-permissions.md#returning-results).
+Install ComfyUI, Distributed and the workflow dependencies on the rented machine. Start one instance per GPU, each with its own protected address.
+
+### Connect the cloud worker
+
+1. Start the master. In the master card, set **Host** to the protected return address, e.g. `https://master.example.com`, and save. If using **Enable Cloudflare Tunnel**, read the [public tunnel requirements](worker-permissions.md#public-tunnels) first.
+2. Choose **Add New Worker → Cloud**. Enter a name, the worker's HTTPS hostname (for example `gpu.example.com`) and port (usually `443`). Save.
+3. [Approve the worker and callback](worker-permissions.md#returning-results), refresh permissions and enable the worker. Review the approvals whenever either address changes.
+
+Allow HTTP and WebSocket traffic between the two machines without a browser login or redirect. For large results, see [compressed and exact transfers](compressed-result-transfer.md).
+
+## Serverless (Runpod)
+
+Follow the [Serverless setup guide](serverless-workers.md) on a Linux or macOS master. Use an endpoint ID and API key, not a host, port or tunnel. **Test Saved Endpoint** checks authentication and health, not inference. Grant `paid: true` only if you intend to allow paid jobs.
+
+## Check your first run
+
+1. Enable the master and one Local, Remote or Cloud worker. Turn all other workers off.
+2. Open the [basic image workflow](../workflows/distributed-txt2img.json), pick a checkpoint available to both and leave `load_balance` off.
+3. Queue once. Look for the job in the worker's ComfyUI history and **two images** in the master preview. A local result alone doesn't prove the worker ran.
+
+If the worker finishes but nothing comes back, check the [return address and callback permissions](worker-permissions.md#returning-results).
+
+## Master participation modes
+
+Leave the master on to share the work. Switch the master card off for **orchestrator-only** mode:
+
+- **Collector:** if all direct workers are offline, a standard run can fall back to the master. An unavailable selected Serverless pool blocks the run instead.
+- **Image List:** the master still prepares inputs and runs downstream nodes. It won't take over per-image work if no eligible worker is available.
+- **Distributed upscaling:** the master still runs the full prompt. The toggle doesn't prevent local rendering here.
