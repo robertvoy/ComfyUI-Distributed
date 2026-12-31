@@ -264,7 +264,7 @@ If my custom nodes have added value to your workflow, consider fueling future de
 
 Your support helps keep this project thriving.
 
-Buy me a coffee at: https://buymeacoffee.com/robertvoy
+Buy me a coffee at: https://github.com/sponsors/robertvoy
 
 
 
