@@ -87,7 +87,7 @@ Queue a workflow for distributed execution.
 
 ##### How to get `enabled_worker_ids`
 
-Worker IDs come from the plugin config (`GET /distributed/config`) under `workers[].id`. Match them to `worker_policy.workers[]` by ID to inspect `approved`, `target`, `state` and `can_launch`. These are read-only decisions, not permission tokens. The [host policy](worker-setup-guides.md#approve-workers-on-the-host-18) is checked again on protected actions. A settings save or a client-supplied URL cannot authorise a recipient. Refresh after settings changes; do not retry a rejected mixed request locally without checking the selection.
+Worker IDs come from the plugin config (`GET /distributed/config`) under `workers[].id`. Match them to `worker_policy.workers[]` by ID to inspect `approved`, `target`, `state` and `can_launch`. These are read-only decisions, not permission tokens. The [host policy](worker-permissions.md) is checked again on protected actions. A settings save or a client-supplied URL cannot authorise a recipient. Refresh after settings changes; do not retry a rejected mixed request locally without checking the selection.
 
 Turning off a paid pool stops new submissions, including deferred items. It does not cancel submitted work. Inspect job status before retrying uncertain submissions.
 

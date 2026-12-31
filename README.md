@@ -65,7 +65,7 @@ ComfyUI Distributed supports four types of workers:
 
 ## Installation
 
-> **1.8 migration:** Existing workers need one [host-side permissions review](docs/worker-setup-guides.md#approve-workers-on-the-host-18). Saving or discovering a worker no longer grants access. Master-only runs need no policy. Turning a Serverless pool off blocks new paid submissions, even by explicit ID, without cancelling existing jobs.
+> **1.8 migration:** Existing workers need one [host-side permissions review](docs/worker-permissions.md). Saving or discovering a worker no longer grants access. Master-only runs need no policy. Turning a Serverless pool off blocks new paid submissions, even by explicit ID, without cancelling existing jobs.
 
 1. **Clone this repository** into your ComfyUI custom nodes directory:
    ```bash
