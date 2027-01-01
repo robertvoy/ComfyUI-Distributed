@@ -44,6 +44,8 @@ def _reserved_ports(workers, exclude_id=None):
 
 def is_port_available(port):
     """Match asyncio's address reuse while rejecting active IPv4/IPv6 listeners."""
+    # Loopback alone would miss listeners bound to other local addresses.
+    # Each probe closes immediately after listen(), without accepting connections.
     addresses = [(socket.AF_INET, "0.0.0.0")]
     if socket.has_ipv6:
         addresses.append((socket.AF_INET6, "::"))

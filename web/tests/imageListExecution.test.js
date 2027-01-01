@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('../../scripts/api.js', () => ({ api: { clientId: 'test-client' } }), { virtual: true });
+// ComfyUI supplies this module in the browser, not in the test checkout.
+const api = vi.hoisted(() => ({ clientId: 'test-client' }));
+vi.mock('../../scripts/api.js', () => ({ api }));
 vi.mock('../workerLifecycle.js', () => ({
     checkAllWorkerStatuses: vi.fn(), getWorkerUrl: () => 'http://worker.invalid',
 }));
@@ -7,7 +9,6 @@ vi.mock('../workerUtils.js', () => ({
     applyProbeResultToWorkerDot: vi.fn(),
     findNodesByClass: (prompt, cls) => Object.values(prompt).filter(node => node.class_type === cls),
 }));
-import { api } from '../../scripts/api.js';
 import { setupInterceptor } from '../executionUtils.js';
 
 const prompt = { output: { '1': { class_type: 'DistributedImageListStart', inputs: {} } } };
