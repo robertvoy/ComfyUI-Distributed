@@ -73,4 +73,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run frontend tests
+        # Use setup-node's .nvmrc selection, not the runner's separate nvm installation.
+        env:
+          NVM_DIR: ${{ runner.temp }}/nvm
         run: npm run test:web
