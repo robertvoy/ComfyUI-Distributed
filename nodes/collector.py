@@ -601,17 +601,8 @@ class DistributedCollectorNode:
         url = f"{master_url}/distributed/job_complete"
 
         batch_size = 0 if image_batch is None else image_batch.shape[0]
-        if batch_size == 0:
-            if encoded_audio is None:
-                raise ValueError("Worker completion requires image or audio data")
-            await self._post_json_completion(session, url, {
-                "job_id": str(multi_job_id),
-                "worker_id": str(worker_id),
-                "batch_idx": 0,
-                "audio": encoded_audio,
-                "is_last": True,
-            })
-            return
+        if batch_size == 0 and encoded_audio is None:
+            raise ValueError("Worker completion requires image or audio data")
 
         # This coroutine runs on the server loop: encode each frame in the
         # executor so the worker keeps answering probes, and one frame at a
@@ -627,9 +618,25 @@ class DistributedCollectorNode:
                 "image": f"data:image/png;base64,{encoded_image}",
                 "is_last": bool(batch_idx == batch_size - 1),
             }
+            # Attach audio to the final image only if the request stays in bounds;
+            # otherwise it follows as a separate audio-only completion.
             if payload["is_last"] and encoded_audio is not None:
-                payload["audio"] = encoded_audio
+                request_bytes = len(payload["image"]) + len(json.dumps(encoded_audio))
+                if request_bytes <= TRANSFER_MAX_REQUEST_BYTES - self.TRANSFER_ENVELOPE_RESERVE_BYTES:
+                    payload["audio"] = encoded_audio
+                    encoded_audio = None
+                else:
+                    payload["is_last"] = False
             await self._post_json_completion(session, url, payload)
+
+        if encoded_audio is not None:
+            await self._post_json_completion(session, url, {
+                "job_id": str(multi_job_id),
+                "worker_id": str(worker_id),
+                "batch_idx": 0,
+                "audio": encoded_audio,
+                "is_last": True,
+            })
 
     def _combine_audio(self, master_audio, worker_audio, empty_audio, worker_order=None):
         """Combine audio from master and workers into a single audio output.
