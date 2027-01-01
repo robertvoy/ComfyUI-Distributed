@@ -11,7 +11,7 @@ Queue workflows on the **master**. Each **worker** runs its part and sends the r
 
 <img width="600" alt="Distributed panel showing Local, Remote and Cloud workers" src="https://github.com/user-attachments/assets/609c42aa-8a1c-4a3f-939e-f3552fa1d54f" />
 
-For Local, Remote and Cloud, [install the same Distributed version](../README.md#installation) on every ComfyUI instance. Models and custom nodes don't sync automatically.
+For Local, Remote and Cloud, [install the same Distributed version](../README.md#installation) on every ComfyUI instance. Restart both ends together, then hard-refresh ComfyUI. The panel handles [request tokens](comfyui-distributed-api.md#request-protection) automatically. Models and custom nodes don't sync automatically.
 
 ## Approve workers on the host (1.8)
 

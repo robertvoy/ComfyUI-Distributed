@@ -19,6 +19,8 @@ def initialize():
         return
 
     ensure_config_exists()
+    from ..utils.request_guard import install_request_guard
+    install_request_guard(server.PromptServer.instance)
     from .. import api  # noqa: F401 - registers the existing @routes.* handlers
     from ..api.queue_orchestration import ensure_distributed_state
 

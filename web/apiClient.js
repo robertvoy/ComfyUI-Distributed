@@ -20,15 +20,57 @@ async function errorFromResponse(response) {
     return error;
 }
 
+function guardError(message) {
+    return Object.assign(new Error(message), { name: 'DistributedGuardError' });
+}
+
+async function fetchToken(baseUrl) {
+    const response = await fetch(`${baseUrl}/distributed/request-token`, {
+        headers: { 'X-Distributed-Request': '1' },
+        cache: 'no-store', mode: 'same-origin', redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error('Request token unavailable');
+    const { token } = await response.json();
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid request token');
+    return token;
+}
+
 export function createApiClient(baseUrl) {
     const normalizedBaseUrl = normalizeWorkerUrl(baseUrl);
+    // Share concurrent lookups, not a probe's cancellation signal. Never
+    // persist the token or attach it to requests to a worker or provider.
+    let pendingToken;
+    async function send(path, options) {
+        const url = `${normalizedBaseUrl}${path}`;
+        const init = { ...options, redirect: 'error', mode: 'same-origin' };
+        if (!init.method || init.method === 'GET') return fetch(url, init);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const current = pendingToken ??= fetchToken(normalizedBaseUrl).catch(() => {
+                pendingToken = null;
+                throw guardError('Cannot obtain a Distributed request token. Check the ComfyUI address and refresh the page.');
+            });
+            const token = await current;
+            init.signal?.throwIfAborted();
+            const response = await fetch(url, {
+                ...init, headers: { ...init.headers, 'X-Distributed-Token': token },
+            });
+            // Only this header proves that no handler ran. Never replay a
+            // queue after a timeout, an ordinary 403 or an ambiguous response.
+            if (response.status !== 403 || response.headers?.get('X-Distributed-Guard') !== 'invalid-token') {
+                return response;
+            }
+            if (current === pendingToken) pendingToken = null;
+            if (attempt === 1) return response;
+        }
+    }
 
     const request = async (
         endpoint,
         options = {},
         { retries = TIMEOUTS.MAX_RETRIES, retry = true, redactErrors = false } = {},
     ) => {
-        const maxAttempts = retry ? retries : 1;
+        const maxAttempts = retry && (!options.method || options.method === 'GET') ? retries : 1;
         let lastError;
         let delay = TIMEOUTS.RETRY_DELAY; // Initial delay for exponential backoff
 
@@ -38,11 +80,7 @@ export function createApiClient(baseUrl) {
                     'Content-Type': 'application/json',
                     ...(options.headers || {}),
                 };
-                const response = await fetch(`${normalizedBaseUrl}${endpoint}`, {
-                    ...options,
-                    redirect: "error",
-                    headers,
-                });
+                const response = await send(endpoint, { ...options, headers });
                 
                 if (!response.ok) {
                     throw await errorFromResponse(response);
@@ -179,9 +217,8 @@ export function createApiClient(baseUrl) {
                 : controller.signal;
             try {
                 const path = master ? '/prompt' : '/distributed/worker_action';
-                const response = await fetch(`${normalizedBaseUrl}${path}`, {
+                const response = await send(path, {
                     method: master ? 'GET' : 'POST',
-                    redirect: 'error',
                     ...(!master && {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ worker_id: String(workerId), action: 'probe' }),
@@ -190,6 +227,9 @@ export function createApiClient(baseUrl) {
                     signal: effectiveSignal,
                 });
 
+                if (!master && (response.status === 401 || response.status === 403)) {
+                    throw guardError((await errorFromResponse(response)).message);
+                }
                 if (!response.ok) {
                     return { ok: false, status: response.status, queueRemaining: null };
                 }

@@ -7,7 +7,7 @@ describe("apiClient probeWorker", () => {
 
     beforeEach(() => {
         originalFetch = globalThis.fetch;
-        globalThis.fetch = vi.fn();
+        globalThis.fetch = vi.fn().mockResolvedValueOnce(Response.json({ token: 'a'.repeat(64) }));
     });
 
     afterEach(() => {

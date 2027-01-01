@@ -2,23 +2,53 @@
 Network and API utilities for ComfyUI-Distributed.
 """
 import asyncio
+import json
 import aiohttp
 import re
 import server
 from aiohttp import web
 from .logging import debug_log
 
+from .request_guard import FETCH_HEADER, TOKEN_HEADER, TOKEN_PATH, needs_token
 from .worker_policy import require_callback, require_current, require_transport, worker_origin
 
 # Keep callbacks, provider credentials and direct-worker traffic in separate pools.
 _sessions = {}
 
 
+class PeerGuardError(ValueError):
+    """An incompatible live worker must not be mistaken for an offline one."""
+
+
+async def _peer_token(session, address):
+    # Only use the destination's own token. The same session checks approval
+    # and refuses redirects on this GET too. A fresh lookup avoids replaying
+    # a streaming upload or dispatch when a peer has restarted.
+    address = address.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+    async with session.get(address + TOKEN_PATH, headers={FETCH_HEADER: "1"},
+                           timeout=aiohttp.ClientTimeout(total=3), allow_redirects=False) as response:
+        if response.status != 200 or response.content_type != "application/json":
+            raise PeerGuardError("Distributed request token unavailable; upgrade both master and worker "
+                                 "and check proxy access to /distributed/request-token.")
+        raw = bytearray()
+        async for chunk in response.content.iter_chunked(1024):
+            raw.extend(chunk)
+            if len(raw) > 1024:
+                raise PeerGuardError("Oversized Distributed token response")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise PeerGuardError("Invalid Distributed token response") from None
+        token = data.get("token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
+            raise PeerGuardError("Invalid Distributed request token")
+        return token
+
+
 def _guard(purpose):
     trace = aiohttp.TraceConfig()
 
-    async def check(_session, _ctx, params):
-        url = params.url
+    def approved_address(url):
         if url.user is not None or url.password is not None:
             raise ValueError("Embedded credentials are not supported")
         address = str(url.origin())
@@ -30,6 +60,15 @@ def _guard(purpose):
         else:
             from .config import load_config
             require_transport(address, load_config())
+        return address
+
+    async def check(session, _ctx, params):
+        url = params.url
+        address = approved_address(url)
+        if purpose in ("worker", "callback") and needs_token(params.method, url.path):
+            token = await _peer_token(session, address)
+            approved_address(url)  # owner can revoke while the GET is in flight
+            params.headers[TOKEN_HEADER] = token
 
     async def reject_redirect(_session, _ctx, _params):
         raise ValueError("Distributed connections cannot follow redirects")
@@ -121,8 +160,8 @@ def build_worker_url(worker, endpoint=""):
     return f"{base}{endpoint}"
 
 
-async def probe_worker(worker_url: str, timeout: float = 5.0) -> dict | None:
-    """GET {worker_url}/prompt. Returns parsed JSON or None on any failure."""
+async def probe_worker(worker_url: str, timeout: float = 5.0, *, check_guard=False) -> dict | None:
+    """Probe core queue status. At selection also verify support for guarded callbacks."""
     base_url = (worker_url or "").strip().rstrip("/")
     if not base_url:
         return None
@@ -133,14 +172,20 @@ async def probe_worker(worker_url: str, timeout: float = 5.0) -> dict | None:
             probe_url,
             timeout=aiohttp.ClientTimeout(total=float(timeout)),
         ) as response:
+            if check_guard and response.status in (401, 403):
+                raise PeerGuardError("Worker refused the HTTP probe. Check worker and proxy permissions.")
             if response.status != 200:
                 debug_log(f"[Distributed] Worker probe non-200 status: {response.status} ({probe_url})")
                 return None
             payload = await response.json()
             if isinstance(payload, dict):
+                if check_guard:
+                    await _peer_token(session, probe_url.removesuffix("/prompt"))
                 return payload
             debug_log(f"[Distributed] Worker probe returned non-object JSON: {probe_url}")
             return None
+    except PeerGuardError:
+        raise
     except asyncio.TimeoutError:
         debug_log(f"[Distributed] Worker probe timed out: {probe_url}")
         return None

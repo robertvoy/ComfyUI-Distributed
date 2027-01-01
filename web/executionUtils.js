@@ -133,6 +133,8 @@ export async function performPreflightCheck(extension, workers) {
                 return { worker, active: false };
             }
         } catch (error) {
+            // A blocked browser request says nothing about worker availability.
+            if (error?.name === 'DistributedGuardError') throw error;
             if (error?.name === 'AbortError') {
                 extension.log(`Worker ${worker.name} pre-flight check timed out; assuming active`, "debug");
                 return { worker, active: true, uncertain: true };

@@ -86,6 +86,18 @@ describe('image-list queue interception', () => {
         expect(ext.api.queueDistributed).not.toHaveBeenCalled();
         expect(ext.api.getServerlessStatus).toHaveBeenCalledTimes(2);
     });
+    it('does not run the graph locally when browser request protection fails during preflight', async () => {
+        vi.useFakeTimers();
+        const ext = extension([{ id: 'direct', type: 'local' }]);
+        ext.api.probeWorker.mockRejectedValue(Object.assign(new Error('Unable to obtain a request token'),
+            { name: 'DistributedGuardError' }));
+        setupInterceptor(ext);
+        const output = { '1': { class_type: 'DistributedCollector', inputs: {} } };
+        expect(await api.queuePrompt(0, { output })).toBeNull();
+        expect(ext.originalQueuePrompt).not.toHaveBeenCalled();
+        expect(ext.api.queueDistributed).not.toHaveBeenCalled();
+        expect(ext.ui.showToast).toHaveBeenCalled();
+    });
     it('preserves ordinary prompt handling', async () => {
         const ext = extension([]);
         setupInterceptor(ext);
