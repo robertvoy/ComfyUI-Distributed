@@ -90,10 +90,14 @@ class RefusedWorkerTests(unittest.TestCase):
         self.submitted = []  # (batch size, is_last) of every POST to submit_tiles
         self.after_request = None
         self.master_url = self._run(self._serve())
-        policy = Path(self.enterContext(tempfile.TemporaryDirectory())) / "workers.json"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        policy = Path(folder.name) / "workers.json"
         policy.touch(mode=0o600)
         policy.write_text(json.dumps({"version": 1, "callbacks": [self.master_url]}))
-        self.enterContext(patch.dict(os.environ, COMFYUI_DISTRIBUTED_POLICY=str(policy)))
+        policy_env = patch.dict(os.environ, COMFYUI_DISTRIBUTED_POLICY=str(policy))
+        policy_env.start()
+        self.addCleanup(policy_env.stop)
         self.addCleanup(lambda: self._run(self._stop()))
 
     def _run(self, coro):
