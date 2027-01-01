@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -82,6 +83,16 @@ def test_lossy_formats_round_trip_odd_sizes_with_reasonable_quality(fmt):
         assert _psnr(frame, frames[i]) > 30
 
 
+@pytest.mark.parametrize("height, width", [(64, 64), (128, 64), (40, 40)])
+def test_h265_gives_the_same_result_every_time_for_narrow_images(height, width):
+    # x265 mishandled images exactly one 64px block wide: frames came back with random errors.
+    if not tc.video_codec_available("h265"):
+        pytest.skip("h265 encoder not available")
+    frames = np.random.default_rng(0).integers(100, 156, (12, height, width, 3), dtype=np.uint8)
+    first, *others = [_round_trip(frames, "h265")[1] for _ in range(8)]
+    assert all(np.array_equal(first, other) for other in others)
+
+
 def test_h265_handles_frames_smaller_than_ctu():
     if not tc.video_codec_available("h265"):
         pytest.skip("h265 encoder not available")
@@ -100,6 +111,27 @@ def test_image_formats_split_chunks_by_byte_cap_and_keep_order():
     assert sum(c["count"] for c in chunks) == 5
     assert all(len(c["parts"]) == c["count"] for c in chunks)
     assert np.array_equal(np.stack(decoded), frames)
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_short_h265_stream_with_a_late_dts_is_muxed(count):
+    # libx265 leaves the DTS of one- and two-frame streams uninitialised; force a bad one.
+    if not tc.video_codec_available("h265"):
+        pytest.skip("h265 encoder not available")
+    frames = tc.tensor_batch_to_uint8(_smooth_frames(count=count, height=64, width=64))
+    writer = tc._VideoChunkWriter("h265", 90, 64, 64)
+    stream = writer.stream
+
+    def encode(*args):
+        packets = stream.encode(*args)
+        for packet in packets:
+            packet.dts = packet.pts + 1
+        return packets
+
+    writer.stream = types.SimpleNamespace(encode=encode)
+    for frame in frames:
+        writer.add(frame)
+    assert len(list(tc.decode_video(writer.close(), 64, 64, count))) == count
 
 
 def test_video_formats_split_chunks_by_frame_cap(monkeypatch):

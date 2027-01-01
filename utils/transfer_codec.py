@@ -251,6 +251,9 @@ class _VideoChunkWriter:
         elif fmt == "h265":
             options["preset"] = "fast"
             options["x265-params"] = "log-level=error"
+            if self.width <= 64:
+                # Frames a single 64px block wide come out with random errors.
+                options["x265-params"] += ":ctu=32"
         elif fmt == "av1":
             options["preset"] = "8"
             # libsvtav1 treats crf=0 as "unset" and falls back to its default
@@ -267,15 +270,23 @@ class _VideoChunkWriter:
         frame = _pad_to(frame, self.width, self.height)
         vf = self._av.VideoFrame.from_ndarray(frame, format="rgb24")
         for packet in self.stream.encode(vf):
-            self.container.mux(packet)
+            self._mux(packet)
         self.count += 1
+
+    def _mux(self, packet):
+        # libx265 returns an uninitialised DTS for streams of one or two frames,
+        # so the Matroska muxer refuses some of them at random. Matroska stores
+        # no DTS, and a valid stream never has DTS > PTS.
+        if packet.pts is not None and packet.dts is not None and packet.dts > packet.pts:
+            packet.dts = packet.pts
+        self.container.mux(packet)
 
     def bytes_so_far(self):
         return self.buffer.tell()
 
     def close(self):
         for packet in self.stream.encode():
-            self.container.mux(packet)
+            self._mux(packet)
         self.container.close()
         return self.buffer.getvalue()
 
