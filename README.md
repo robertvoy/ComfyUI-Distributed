@@ -37,6 +37,12 @@
 - Convert any workflow to distributed with 2 nodes
 - JSON configuration with UI controls
 
+#### Security & Control
+- Choose which workers and paid cloud endpoints can receive jobs.
+- Distributed automatically blocks cross-site browser requests to its queue and worker controls.
+
+[Worker permissions & security →](docs/worker-permissions.md)
+
 ---
 
 ## Worker Types
@@ -47,7 +53,7 @@ ComfyUI Distributed supports four types of workers:
 
 - **Local Workers** - Additional GPUs on the same machine (auto-configured on first launch)
 - **Remote Workers** - GPUs on other computers in your network
-- **Cloud Workers** - GPUs hosted on a cloud service like Runpod, accessible via secure tunnels
+- **Cloud Workers** - GPUs hosted on a cloud service like Runpod, with optional tunnels for returning results
 - **Serverless (Runpod)** - Queue-based endpoints for image Collector jobs; no Distributed install or inbound tunnel on the endpoint. [Setup, endpoint contract, and preview limitations](/docs/serverless-workers.md).
 
 > For detailed setup instructions, see the [setup guide](/docs/worker-setup-guides.md)
@@ -160,7 +166,7 @@ Control your distributed cluster programmatically without opening the browser.
 * **Functionality:** Accepts a ComfyUI API-format prompt, dispatches it to the requested reachable workers, and returns the master `prompt_id`.
 * **Documentation:** [See API Examples & Scripts](https://github.com/robertvoy/ComfyUI-Distributed/blob/main/docs/comfyui-distributed-api.md)
 
-> **⚠️ Security Warning:** Do not expose your ComfyUI port to the public internet. If you need remote access, run ComfyUI behind a secure proxy (like Cloudflare or a VPN).
+> **Security:** Keep ComfyUI private or require authentication. A Cloudflare Quick Tunnel alone doesn’t restrict access.
 
 ---
 
