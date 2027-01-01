@@ -384,13 +384,21 @@ def crop_area(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad
         return
 
     # Resize the area conditioning to the canvas size and confine it to the tile region
-    h, w, y, x = cond_dict["area"]
+    area = cond_dict["area"]
+    if len(area) == 5 and area[0] == "percentage":
+        # Conditioning Set Area with Percentage: fractions of the whole image. Resolve them in
+        # latent units the way ComfyUI's sampler does for the full image.
+        latent_w, latent_h = init_size[0] // 8, init_size[1] // 8
+        h, w, y, x = area[1:]
+        area = (max(1, round(h * latent_h)), max(1, round(w * latent_w)), round(y * latent_h), round(x * latent_w))
+    h, w, y, x = area
     w, h, x, y = 8 * w, 8 * h, 8 * x, 8 * y
     x1, y1, x2, y2 = resize_region((x, y, x + w, y + h), init_size, canvas_size)
     intersection = region_intersection((x1, y1, x2, y2), region)
     if intersection is None:
         del cond_dict["area"]
-        del cond_dict["strength"]
+        # ComfyUI treats a missing strength as 1.0, so it may not be there.
+        cond_dict.pop("strength", None)
         return
     x1, y1, x2, y2 = intersection
 
