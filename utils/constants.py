@@ -45,6 +45,7 @@ MAX_BATCH = int(os.environ.get('COMFYUI_MAX_BATCH', '20'))  # Maximum items per 
 # Compressed worker -> master result transfer (DistributedCollector)
 # Hard cap on one multipart request body. Must not exceed the master's
 # --max-upload-size (ComfyUI default: 100 MiB), which rejects larger requests.
+# legacy_png uses it only to decide whether audio fits with the last image.
 TRANSFER_MAX_REQUEST_BYTES = int(os.environ.get('COMFYUI_DISTRIBUTED_TRANSFER_MAX_REQUEST_BYTES', str(96 * 1024 * 1024)))
 # Target media bytes per request when batching several frames into one
 # request; a single frame may exceed this up to the hard cap above.

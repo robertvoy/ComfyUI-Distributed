@@ -580,6 +580,32 @@ def test_legacy_png_frames_arrive_in_order_with_out_of_range_values_saturated(tr
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("separate", [False, True])
+def test_legacy_png_sends_audio_separately_only_when_both_do_not_fit_one_request(transport, monkeypatch, separate):
+    images = torch.rand(2, 274, 274, 3)                                          # ~300 KB per request
+    audio = {"waveform": torch.rand(1, 1, 56000) - 0.5, "sample_rate": 48000}    # ~300 KB
+    limit = (512 if separate else 1024) * 1024
+
+    async def scenario():
+        async with endpoint(transport, monkeypatch, request_limit=limit) as ctx:
+            await send(ctx, images, audio=audio, fmt="legacy_png")
+            assert all(record["status"] == 200 and record["bytes"] <= limit for record in ctx.requests)
+            items = queued_items(ctx.queue)
+            assert [item["is_last"] for item in items] == ([False, False, True] if separate else [False, True])
+            assert (items[-1]["tensor"] is None) == separate
+            for item in items:
+                await ctx.queue.put(item)
+            actual, actual_audio = await ctx.node.execute(
+                None, None, multi_job_id=JOB_ID, enabled_worker_ids=json.dumps([WORKER_ID]),
+                delegate_only=True, transfer_format="legacy_png",
+            )
+            assert actual.shape == images.shape
+            assert_exact(actual_audio["waveform"], audio["waveform"])
+            assert actual_audio["sample_rate"] == 48000
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("fmt", ["png", "jpeg"])
 def test_compressed_sender_keeps_alpha_only_for_formats_that_carry_it(transport, monkeypatch, fmt):
     images = torch.rand(3, 8, 10, 4)
