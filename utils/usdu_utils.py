@@ -333,6 +333,22 @@ def region_intersection(region1, region2):
     return (x1, y1, x2, y2)
 
 
+def _tile_span(start, end, region_size, tile_size, pad, unit=8):
+    """Convert a span in crop-region pixels to (first, count) in `unit` px units of the tile.
+
+    The crop is resized to the tile, so the span is scaled with it.
+    """
+    if region_size == tile_size and unit == 8:
+        first, count = (start + pad) // 8, (end - start) // 8
+    else:
+        # Round outwards, so no gap is left at the tile's edge or between two areas.
+        first = (start * tile_size // region_size + pad) // unit
+        count = math.ceil((end * tile_size / region_size + pad) / unit) - first
+    units = max(1, tile_size // unit)
+    first = min(first, units - 1)
+    return first, max(1, min(count, units - first))
+
+
 def crop_gligen(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad):
     if "gligen" not in cond_dict:
         return
@@ -363,34 +379,34 @@ def crop_gligen(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_p
         x2 -= region[0]
         y2 -= region[1]
 
-        # Add the padding
-        x1 += w_pad
-        y1 += h_pad
-        x2 += w_pad
-        y2 += h_pad
-
         # Set the new position params
-        h = (y2 - y1) // 8
-        w = (x2 - x1) // 8
-        x = x1 // 8
-        y = y1 // 8
+        x, w = _tile_span(x1, x2, region[2] - region[0], tile_size[0], w_pad)
+        y, h = _tile_span(y1, y2, region[3] - region[1], tile_size[1], h_pad)
         cropped.append((emb, h, w, y, x))
 
     cond_dict["gligen"] = (type, model, cropped)
 
 
-def crop_area(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad):
+def crop_area(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad, latent_scale=8):
     if "area" not in cond_dict:
         return
 
     # Resize the area conditioning to the canvas size and confine it to the tile region
-    h, w, y, x = cond_dict["area"]
+    area = cond_dict["area"]
+    if len(area) == 5 and area[0] == "percentage":
+        # Conditioning Set Area with Percentage: fractions of the whole image. Resolve them in
+        # latent units the way ComfyUI's sampler does for the full image.
+        latent_w, latent_h = init_size[0] // 8, init_size[1] // 8
+        h, w, y, x = area[1:]
+        area = (max(1, round(h * latent_h)), max(1, round(w * latent_w)), round(y * latent_h), round(x * latent_w))
+    h, w, y, x = area
     w, h, x, y = 8 * w, 8 * h, 8 * x, 8 * y
     x1, y1, x2, y2 = resize_region((x, y, x + w, y + h), init_size, canvas_size)
     intersection = region_intersection((x1, y1, x2, y2), region)
     if intersection is None:
         del cond_dict["area"]
-        del cond_dict["strength"]
+        # ComfyUI treats a missing strength as 1.0, so it may not be there.
+        cond_dict.pop("strength", None)
         return
     x1, y1, x2, y2 = intersection
 
@@ -400,15 +416,9 @@ def crop_area(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad
     x2 -= region[0]
     y2 -= region[1]
 
-    # Add the padding
-    x1 += w_pad
-    y1 += h_pad
-    x2 += w_pad
-    y2 += h_pad
-
-    # Set the params for tile
-    w, h = (x2 - x1) // 8, (y2 - y1) // 8
-    x, y = x1 // 8, y1 // 8
+    # Set the params for tile. ComfyUI applies them to the latent as they are.
+    x, w = _tile_span(x1, x2, region[2] - region[0], tile_size[0], w_pad, latent_scale)
+    y, h = _tile_span(y1, y2, region[3] - region[1], tile_size[1], h_pad, latent_scale)
 
     cond_dict["area"] = (h, w, y, x)
 
@@ -428,12 +438,9 @@ def crop_mask(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad
         # Crop the mask to the region
         mask = mask.crop(region)
 
-        # Add padding
-        mask, _ = resize_and_pad_image(mask, tile_size[0], tile_size[1], fill=True)
-
-        # Resize the mask to the tile size
+        # Resize the mask to the tile size, stretching it the way the tile image is
         if tile_size != mask.size:
-            mask = mask.resize(tile_size, Image.Resampling.BICUBIC)
+            mask = mask.resize(tile_size, Image.Resampling.LANCZOS)
 
         # Convert back to tensor
         mask = pil_to_tensor(mask)  # (1, H, W, 1)
@@ -443,7 +450,7 @@ def crop_mask(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad
     cond_dict["mask"] = torch.cat(masks, dim=0)  # (B, H, W)
 
 # Added Flux-Kontext Support crop_reference_latents by TBG ETUR
-def crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad):
+def crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad, latent_scale=8):
     """
     1. Resize each latent to `canvas_size` in latent units.
     2. Crop the rectangle `region` (pixel coordinates).
@@ -455,11 +462,11 @@ def crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size,
     if not isinstance(latents, list):
         return  # nothing to do
 
-    k = 8  # down-sample factor from pixel space → latent space (SD-type models)
+    k = latent_scale  # down-sample factor from pixel space → latent space (8 for SD-type models, 16 for Flux2)
 
     W_can_px, H_can_px = canvas_size
     # canvas size expressed in latent units
-    W_can_lat, H_can_lat = W_can_px // k, H_can_px // k
+    W_can_lat, H_can_lat = max(1, W_can_px // k), max(1, H_can_px // k)
 
     W_tile_px, H_tile_px = tile_size
     W_tile_lat, H_tile_lat = max(1, W_tile_px // k), max(1, H_tile_px // k)
@@ -483,10 +490,11 @@ def crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size,
                               align_corners=False)
 
         # 2. Convert pixel crop → latent slice
-        w0_lat = int(round(x1_px / k))
-        w1_lat = int(round(x2_px / k))
-        h0_lat = int(round(y1_px / k))
-        h1_lat = int(round(y2_px / k))
+        # (at least one latent pixel: a sliver of a tile can round to nothing)
+        w0_lat = min(int(round(x1_px / k)), W_can_lat - 1)
+        w1_lat = max(int(round(x2_px / k)), w0_lat + 1)
+        h0_lat = min(int(round(y1_px / k)), H_can_lat - 1)
+        h1_lat = max(int(round(y2_px / k)), h0_lat + 1)
 
         cropped = t[:, :, h0_lat:h1_lat, w0_lat:w1_lat]  # view
 
@@ -504,15 +512,16 @@ def crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size,
 
 
 
-def crop_cond(cond, region, init_size, canvas_size, tile_size, w_pad=0, h_pad=0):
+def crop_cond(cond, region, init_size, canvas_size, tile_size, w_pad=0, h_pad=0, latent_scale=8):
+    # latent_scale: pixels per latent pixel of the VAE. GLIGEN boxes stay in units of 8 (SD 1.x only).
     cropped = []
     for emb, x in cond:
         cond_dict = x.copy()
         n = [emb, cond_dict]
         crop_controlnet(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad)
         crop_gligen(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad)
-        crop_area(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad)
+        crop_area(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad, latent_scale)
         crop_mask(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad)
-        crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad)
+        crop_reference_latents(cond_dict, region, init_size, canvas_size, tile_size, w_pad, h_pad, latent_scale)
         cropped.append(n)
     return cropped

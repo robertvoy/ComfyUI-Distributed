@@ -10,6 +10,30 @@ from ..utils.crop_model_patch import crop_model_cond
 from .conditioning import clone_conditioning
 
 
+def _vae_scale(vae):
+    """Pixels per latent pixel of ``vae``: 8 for most, 16 or 32 for some (Flux2, Wan 2.2 5B)."""
+    get_scale = getattr(vae, "spacial_compression_encode", None)
+    try:
+        scale = int(get_scale())
+    except (TypeError, ValueError):
+        return 8
+    return scale if scale > 0 else 8
+
+
+def _fit_to_vae(images, scale):
+    """Enlarge [B, H, W, C] images whose size is not a multiple of the VAE's scale.
+
+    ComfyUI would crop them instead, and the decoded tile would then be stretched
+    back over the whole region, shifting its content.
+    """
+    height, width = images.shape[1:3]
+    size = (math.ceil(width / scale) * scale, math.ceil(height / scale) * scale)
+    if size == (width, height):
+        return images
+    resized = [pil_to_tensor(tensor_to_pil(images, i).resize(size, Image.LANCZOS)) for i in range(images.shape[0])]
+    return torch.cat(resized, dim=0).to(images.device)
+
+
 class TileOpsMixin:
     def round_to_multiple(self, value: int, multiple: int = 8) -> int:
         """Round value to nearest multiple."""
@@ -222,6 +246,8 @@ class TileOpsMixin:
         if tile_tensor.is_cuda:
             clean_tensor = clean_tensor.cuda()
             clean_tensor = clean_tensor.detach()  # Detach again after device transfer
+        latent_scale = _vae_scale(vae)
+        clean_tensor = _fit_to_vae(clean_tensor, latent_scale)
         
         # Clone conditioning per tile (shares models, clones hints for cropping)
         positive_tile = clone_conditioning(positive, clone_hints=True)
@@ -231,11 +257,13 @@ class TileOpsMixin:
         if region is not None and image_size is not None:
             init_size = image_size  # (width, height) of full image
             canvas_size = image_size
-            tile_size = (tile_tensor.shape[2], tile_tensor.shape[1])  # (width, height)
+            tile_size = (clean_tensor.shape[2], clean_tensor.shape[1])  # (width, height)
             w_pad = 0  # No extra pad needed; region already includes padding
             h_pad = 0
-            positive_cropped = crop_cond(positive_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad)
-            negative_cropped = crop_cond(negative_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad)
+            positive_cropped = crop_cond(positive_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad,
+                                         latent_scale)
+            negative_cropped = crop_cond(negative_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad,
+                                         latent_scale)
         else:
             # No region cropping needed, use cloned conditioning as-is
             positive_cropped = positive_tile
@@ -292,6 +320,8 @@ class TileOpsMixin:
             clean.requires_grad_(False)
         if tile_batch.is_cuda:
             clean = clean.cuda().detach()
+        latent_scale = _vae_scale(vae)
+        clean = _fit_to_vae(clean, latent_scale)
 
         # Clone/crop conditioning once for the region
         positive_tile = clone_conditioning(positive, clone_hints=True)
@@ -302,8 +332,10 @@ class TileOpsMixin:
         tile_size = (clean.shape[2], clean.shape[1])  # (W,H)
         w_pad = 0
         h_pad = 0
-        positive_cropped = crop_cond(positive_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad)
-        negative_cropped = crop_cond(negative_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad)
+        positive_cropped = crop_cond(positive_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad,
+                                     latent_scale)
+        negative_cropped = crop_cond(negative_tile, region, init_size, canvas_size, tile_size, w_pad, h_pad,
+                                     latent_scale)
 
         # Encode -> Sample -> Decode
         latent = VAEEncode().encode(vae, clean)[0]

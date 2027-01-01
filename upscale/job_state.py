@@ -56,6 +56,26 @@ class JobStateMixin:
         except asyncio.TimeoutError:
             return None
 
+    async def _take_unfinished_tiles(self, multi_job_id):
+        """Take every tile id that is not complete for the whole batch, queued or not.
+
+        For the master, once no worker is active. A tile whose assignment never reached its
+        worker is not queued and belongs to nobody. Emptying the queue keeps a worker that
+        comes back from rendering the same tiles.
+        """
+        prompt_server = ensure_tile_jobs_initialized()
+        async with prompt_server.distributed_tile_jobs_lock:
+            job_data = prompt_server.distributed_pending_tile_jobs.get(multi_job_id)
+            if not isinstance(job_data, TileJobState):
+                return []
+            while not job_data.pending_tasks.empty():
+                job_data.pending_tasks.get_nowait()
+            num_tiles = job_data.num_tiles_per_image
+            return [
+                tile_id for tile_id in range(num_tiles)
+                if any(b * num_tiles + tile_id not in job_data.completed_tasks for b in range(job_data.batch_size))
+            ]
+
     async def _get_total_completed_count(self, multi_job_id):
         """Get total count of all completed images (master + workers)."""
         prompt_server = ensure_tile_jobs_initialized()
