@@ -1,0 +1,76 @@
+name: PR tests
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (CPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ComfyUI-Distributed
+          persist-credentials: false
+
+      # A sibling checkout enables the real-framework tests without a running server or models.
+      - name: Check out ComfyUI
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Comfy-Org/ComfyUI
+          ref: 908b255d84823bcd8449ce149bdd1ef3706a6490 # v0.50.0
+          path: ComfyUI
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            ComfyUI/requirements.txt
+            ComfyUI-Distributed/.github/workflows/tests.yml
+
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.16.0+cpu torchvision==0.29.2+cpu
+          # Skip the example workflow media and embedded docs, not the frontend used by PromptServer.
+          grep -Ev '^comfyui-(workflow-templates|embedded-docs)==' ComfyUI/requirements.txt > "$RUNNER_TEMP/comfy-cpu.txt"
+          python -m pip install -r "$RUNNER_TEMP/comfy-cpu.txt" pytest==9.2.0
+          python -m pip check
+
+      - name: Run Python tests
+        working-directory: ComfyUI-Distributed
+        env:
+          COMFYUI_SOURCE_ROOT: ${{ github.workspace }}/ComfyUI
+          TMPDIR: ${{ runner.temp }}
+          CUDA_VISIBLE_DEVICES: ''
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+        run: python -m pytest tests -q -rs --disable-warnings --tb=short
+
+  frontend:
+    name: Frontend (Vitest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install locked frontend dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run frontend tests
+        run: npm run test:web
