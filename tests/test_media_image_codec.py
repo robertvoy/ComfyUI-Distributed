@@ -1,4 +1,5 @@
 """Real CPU-only IMAGE transfers; no ComfyUI/bootstrap/provider imports."""
+import contextlib
 import importlib
 import sys
 import types
@@ -220,6 +221,42 @@ def test_compressed_preserves_source_dtype_and_exact_alpha(fmt, dtype):
         assert torch.equal(result[..., :3], quantized(value[..., :3]).to(dtype))
 
 
+@pytest.mark.parametrize("frames", [1, 2])
+def test_short_h265_stream_with_a_late_dts_is_muxed(frames, monkeypatch):
+    # libx265 leaves the DTS of one- and two-frame streams uninitialised; force a bad one.
+    available("h265")
+    av = images._import_av()
+
+    class LateStream:
+        def __init__(self, stream):
+            self.__dict__["stream"] = stream
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def __setattr__(self, name, value):
+            setattr(self.stream, name, value)
+
+        def encode(self, *args):
+            packets = self.stream.encode(*args)
+            for packet in packets:
+                packet.dts = packet.pts + 1
+            return packets
+
+    @contextlib.contextmanager
+    def late_open(*args, **kwargs):
+        with av.open(*args, **kwargs) as container:
+            yield types.SimpleNamespace(
+                add_stream=lambda *a, **k: LateStream(container.add_stream(*a, **k)), mux=container.mux)
+
+    value = sample(3, shape=(frames, 64, 64))
+    with monkeypatch.context() as patch:
+        patch.setattr(images, "_import_av", lambda: types.SimpleNamespace(
+            open=late_open, codec=av.codec, error=av.error, VideoFrame=av.VideoFrame))
+        d, p = images.encode_image(value, transfer_format="h265")
+    assert images.decode_image(d, p).shape == value.shape
+
+
 @pytest.mark.parametrize("fmt", ["ffv1", "h264", "h265", "av1"])
 def test_video_count_and_header_fail_before_native_decoder(fmt, monkeypatch):
     available(fmt)
@@ -289,6 +326,15 @@ def test_all_still_headers_checked_before_pillow_open(fmt, monkeypatch):
     monkeypatch.setattr(Image, "open", forbidden)
     with pytest.raises(ValueError, match="dimensions"):
         images.decode_image(d, p)
+
+
+@pytest.mark.parametrize("height, width", [(64, 64), (128, 64), (40, 40)])
+def test_h265_gives_the_same_result_every_time_for_narrow_images(height, width):
+    # x265 mishandled images exactly one 64px block wide: frames came back with random errors.
+    available("h265")
+    value = torch.rand(12, height, width, 3, generator=torch.Generator().manual_seed(0)) * 0.2 + 0.4
+    first, *others = [images.decode_image(*images.encode_image(value, transfer_format="h265")) for _ in range(8)]
+    assert all(torch.equal(first, other) for other in others)
 
 
 @pytest.mark.parametrize("fmt", ["ffv1", "h264", "h265", "av1"])

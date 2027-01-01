@@ -182,6 +182,18 @@ def _encode_still(frame, fmt, quality, limit):
     return sink.getvalue()
 
 
+def _mux(container, packet):
+    """Mux one encoded packet; repair a decode time later than its display time.
+
+    libx265 returns an uninitialised DTS for streams of one or two frames, so
+    the Matroska muxer refuses some of them at random. Matroska stores no DTS,
+    and a valid stream never has DTS > PTS, so this changes nothing else.
+    """
+    if packet.pts is not None and packet.dts is not None and packet.dts > packet.pts:
+        packet.dts = packet.pts
+    container.mux(packet)
+
+
 def _encode_video(frames, fmt, quality, height, width, limit):
     import numpy as np
     av = _import_av()
@@ -197,7 +209,11 @@ def _encode_video(frames, fmt, quality, height, width, limit):
     if fmt == "h264":
         options["preset"] = "medium"
     elif fmt == "h265":
-        options.update(preset="fast", **{"x265-params": "log-level=error:pools=none:frame-threads=1"})
+        params = "log-level=error:pools=none:frame-threads=1"
+        if width <= 64:
+            # Frames a single 64px block wide come out with random errors.
+            params += ":ctu=32"
+        options.update(preset="fast", **{"x265-params": params})
     elif fmt == "av1":
         options.update(preset="8", **{"svtav1-params": "lp=1"})
         # libsvtav1 treats crf=0 as "unset" and falls back to its default
@@ -222,9 +238,9 @@ def _encode_video(frames, fmt, quality, height, width, limit):
                 vf.pts = index
                 vf.time_base = Fraction(1, 24)
                 for packet in stream.encode(vf):
-                    container.mux(packet)
+                    _mux(container, packet)
             for packet in stream.encode():
-                container.mux(packet)
+                _mux(container, packet)
         data = sink.getvalue()
         if len(data) > limit:
             raise ValueError("Encoded IMAGE exceeds byte limit")
