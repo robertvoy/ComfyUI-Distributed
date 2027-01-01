@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a crash, a stuck job, or an unexpected result.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove keys, tokens, private addresses and tunnel URLs from logs, screenshots and workflows. [Report security issues privately](https://github.com/robertvoy/ComfyUI-Distributed/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What did you expect instead? If a job stalled, where did it stop?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: List the steps and the nodes involved. If it only happens sometimes, say how often.
+    validations:
+      required: true
+  - type: dropdown
+    id: workers
+    attributes:
+      label: Which workers were involved?
+      multiple: true
+      options:
+        - Local (another GPU on the same machine)
+        - Remote (another machine on your network)
+        - Cloud (a rented machine or Pod)
+        - Serverless (Runpod endpoint)
+        - Master only
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Versions and hardware
+      description: Include the ComfyUI and Distributed versions, OS and GPU. Note any differences between the master and workers. Share what you know.
+      placeholder: |
+        Master: ComfyUI version, Distributed version, OS, GPU
+        Workers: same as master, or list differences
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: Paste the first error and a few lines around it. Mark which lines came from the master or worker.
+      render: text

@@ -1,0 +1,41 @@
+name: Setup question
+description: Get help connecting workers or running your first workflow.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Worker setup guide](https://github.com/robertvoy/ComfyUI-Distributed/blob/main/docs/worker-setup-guides.md) · [Worker permissions](https://github.com/robertvoy/ComfyUI-Distributed/blob/main/docs/worker-permissions.md)
+
+        This is public. Leave out keys, tokens, private addresses and tunnel URLs, including in screenshots.
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do?
+      description: Tell us where you got stuck and what the panel shows, if applicable.
+    validations:
+      required: true
+  - type: dropdown
+    id: workers
+    attributes:
+      label: Which workers are you setting up?
+      multiple: true
+      options:
+        - Local (another GPU on the same machine)
+        - Remote (another machine on your network)
+        - Cloud (a rented machine or Pod)
+        - Serverless (Runpod endpoint)
+        - Master only
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Share the OS, GPUs, ComfyUI and Distributed versions, and how you installed ComfyUI. If you use several machines, say what runs on each.
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried?
+      description: Include the guide step or a short error message if you have one.

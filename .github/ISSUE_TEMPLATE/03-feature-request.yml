@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a new capability or an improvement to an existing workflow.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe a workflow and where the current behaviour gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to change?
+      description: A short example of how it should work is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: How do you handle this today?
+      description: If you have a workaround, what makes it difficult to use?
