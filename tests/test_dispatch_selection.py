@@ -242,6 +242,15 @@ class ExplicitTargetTransportTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(dispatch.AmbiguousDispatchError):
             await self._dispatch_with_close(1000)
 
+    async def test_websocket_permission_refusal_does_not_route_to_the_master(self):
+        class HandshakeDenied(Exception):
+            status = 403
+
+        session = types.SimpleNamespace(ws_connect=AsyncMock(side_effect=HandshakeDenied()))
+        with patch.object(dispatch, "get_client_session", AsyncMock(return_value=session)):
+            with self.assertRaisesRegex(ValueError, "refused"):
+                await dispatch.select_active_workers([{"id": "gpu", "name": "GPU"}], True, True)
+
     async def test_websocket_probe_bounds_the_connect_attempt(self):
         """A blackholed worker must not stall worker selection for the session's 30 s connect timeout."""
         never = asyncio.Event()
@@ -344,7 +353,8 @@ class DispatchSelectionTests(unittest.IsolatedAsyncioTestCase):
         workers = [{"id": "w1", "name": "Worker 1"}, {"id": "w2", "name": "Worker 2"}, {"id": "w3", "name": "Worker 3"}]
         depths = {"w1": 0, "w2": 3}  # w3 is unreachable
 
-        async def fake_probe(worker_url, timeout=3.0):
+        async def fake_probe(worker_url, timeout=3.0, *, check_guard=False):
+            self.assertTrue(check_guard)
             worker_id = worker_url.rsplit("/", 1)[-1]
             return {"exec_info": {"queue_remaining": depths[worker_id]}} if worker_id in depths else None
 

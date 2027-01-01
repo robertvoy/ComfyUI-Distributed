@@ -42,9 +42,9 @@ class AmbiguousDispatchError(RuntimeError):
 
 
 async def worker_is_active(worker):
-    """Ping worker's /prompt endpoint to confirm it's reachable."""
+    """Check core reachability and Distributed request-token support."""
     url = build_worker_url(worker)
-    return await probe_worker(url, timeout=3.0) is not None
+    return await probe_worker(url, timeout=3.0, check_guard=True) is not None
 
 
 async def worker_ws_is_active(worker):
@@ -65,7 +65,12 @@ async def worker_ws_is_active(worker):
     except aiohttp.ClientConnectorError:
         debug_log(f"[Distributed] Worker WS unreachable: {url}")
         return False
+    except ValueError:
+        # A policy or token refusal is not an offline worker. Do not fall back.
+        raise
     except Exception as e:
+        if getattr(e, "status", None) in (401, 403):
+            raise ValueError("Worker refused the WebSocket probe. Check worker and proxy permissions.") from e
         debug_log(f"[Distributed] Worker WS probe unexpected error: {e}")
         return False
 
@@ -82,7 +87,7 @@ async def _probe_worker_active(worker, use_websocket, semaphore, depth_cache=Non
         if depth_cache is not None:
             # One HTTP probe answers both questions: is it reachable, and how
             # busy is it. (A websocket connect carries no queue depth.)
-            payload = await probe_worker(build_worker_url(worker), timeout=3.0)
+            payload = await probe_worker(build_worker_url(worker), timeout=3.0, check_guard=True)
             if payload is not None:
                 depth_cache[str(worker.get("id"))] = _extract_queue_remaining(payload)
             return worker, payload is not None

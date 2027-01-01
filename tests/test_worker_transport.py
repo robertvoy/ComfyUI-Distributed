@@ -22,12 +22,32 @@ def test_network_denial_before_contact_and_no_redirects(tmp_path, monkeypatch):
     owner = tmp_path / "policy.json"
     monkeypatch.setenv("COMFYUI_DISTRIBUTED_POLICY", str(owner))
     requests = []
+    peer_token = 'a' * 64
+    token_path = '/distributed/request-token'
+    mode = 'ok'
+    seen_headers = []
 
     async def endpoint(request):
         requests.append(request.path)
+        seen_headers.append((request.path, request.headers.get('X-Distributed-Token')))
+        if request.path == token_path:
+            assert request.headers.get('X-Distributed-Request') == '1'
+            if mode == 'legacy':
+                raise web.HTTPNotFound()
+            if mode == 'redirect':
+                raise web.HTTPFound('/not-allowed')
+            if mode == 'invalid':
+                return web.json_response({'token': 'not a token'})
+            if mode == 'oversize':
+                return web.json_response({'token': peer_token, 'padding': 'x' * 4096})
+            if mode == 'revoke':
+                owner.unlink()
+            return web.json_response({'token': peer_token})
+        if request.path == '/prompt' and mode == 'denied':
+            raise web.HTTPForbidden()
         if request.path == "/move":
             raise web.HTTPFound("/not-allowed")
-        if request.path == "/ws":
+        if request.path in ('/ws', '/distributed/worker_ws'):
             socket = web.WebSocketResponse()
             await socket.prepare(request)
             await socket.close()
@@ -35,6 +55,7 @@ def test_network_denial_before_contact_and_no_redirects(tmp_path, monkeypatch):
         return web.json_response({"exec_info": {"queue_remaining": 0}})
 
     async def run():
+        nonlocal mode
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", endpoint)
         server = web.AppRunner(app)
@@ -83,6 +104,35 @@ def test_network_denial_before_contact_and_no_redirects(tmp_path, monkeypatch):
             owner.write_text(json.dumps(dict(doc, callbacks=[url])))
             async with callback.post(url + "/distributed/job_complete") as result:
                 assert result.status == 200
+            assert requests == ["/prompt", "/ws", "/move", token_path, "/distributed/job_complete"]
+            assert seen_headers[-1][1] == peer_token
+            assert all(token is None for _, token in seen_headers[:-1])
+            await (await session.ws_connect(url.replace('http:', 'ws:') + '/distributed/worker_ws')).close()
+            assert seen_headers[-1] == ('/distributed/worker_ws', peer_token)
+            async with session.delete(url + '/distributed/image-list/item/id') as result:
+                assert result.status == 200
+            assert seen_headers[-1] == ('/distributed/image-list/item/id', peer_token)
+            async with session.post(url + '/prompt') as result:
+                assert result.status == 200
+            assert seen_headers[-1] == ('/prompt', None)
+            for mode in ('legacy', 'redirect', 'invalid', 'oversize'):
+                with pytest.raises(ValueError):
+                    await session.post(url + '/distributed/check_file')
+                assert requests[-1] == token_path
+            mode = 'denied'
+            with pytest.raises(ValueError, match='refused'):
+                await network.probe_worker(url, check_guard=True)
+            mode = 'legacy'
+            with pytest.raises(ValueError, match='upgrade'):
+                await network.probe_worker(url, check_guard=True)
+            mode = 'revoke'
+            with pytest.raises(policy.WorkerPermissionError):
+                await callback.post(url + '/distributed/job_complete')
+            assert requests[-1] == token_path and requests.count('/distributed/job_complete') == 1
+            assert '/not-allowed' not in requests
+            owner.touch(mode=0o600)
+            owner.write_text(json.dumps(dict(doc, callbacks=[url])))
+            before = list(requests)
             cfg["workers"] = [dict(worker, port=8188 if port != 8188 else 8189)]
             with pytest.raises(ValueError):
                 network.build_worker_url(worker)
@@ -91,7 +141,7 @@ def test_network_denial_before_contact_and_no_redirects(tmp_path, monkeypatch):
             owner.unlink()
             with pytest.raises(ValueError):
                 await callback.post(url + "/distributed/job_complete")
-            assert requests == ["/prompt", "/ws", "/move", "/distributed/job_complete"]
+            assert requests == before
         finally:
             await network.cleanup_client_session()
             await server.cleanup()

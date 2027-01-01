@@ -210,9 +210,10 @@ async def setup():
                                    TestRequiredOutputUtility=TestRequiredOutputUtility,
                                    TestDiscardedPreview=TestDiscardedPreview, TestValueOverride=TestValueOverride)
     # Match the CORS-enabled direct-worker launch contract for canvas probes.
-    app = web.Application(middlewares=[server.create_cors_middleware('*')])
-    # Register the actual feature routes, not test replacements.
-    app.add_routes([route for route in ps.routes if route.path.startswith('/distributed/image-list/')])
+    app = ps.app  # exercise the guard installed by the real extension
+    app.middlewares.append(server.create_cors_middleware('*'))
+    app.add_routes([route for route in ps.routes if route.path.startswith('/distributed/image-list/')
+                    or route.path == '/distributed/request-token'])
     return ps, assets, module, app
 
 

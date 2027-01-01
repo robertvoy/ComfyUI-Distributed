@@ -22,7 +22,9 @@ describe('owner approval', () => {
         expect(() => checkSelection(config, config, [worker])).not.toThrow();
     });
     it('routes direct probes through the master by ID without following redirects', async () => {
-        const fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ exec_info: { queue_remaining: 0 } }) });
+        const fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({ token: 'a'.repeat(64) }))
+            .mockResolvedValue({ ok: true, status: 200, json: async () => ({ exec_info: { queue_remaining: 0 } }) });
         vi.stubGlobal('fetch', fetch);
         try {
             await createApiClient('http://master').probeWorker('gpu');

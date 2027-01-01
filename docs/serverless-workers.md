@@ -127,7 +127,7 @@ closed locally, while interrupted `SUBMITTING` records without IDs become
 
 ### Reconcile or acknowledge recovery
 
-Recovery uses the same trusted-master API as the panel; it never resubmits a job.
+Recovery uses the same trusted-master API as the panel; it never resubmits a job. Send the master’s [request token](comfyui-distributed-api.md#request-protection) with both POST requests below.
 
 1. Read `GET /distributed/serverless/status/<worker_id>`. The `jobs` list includes
    every unresolved record with its local `record_id`, provider `job_id` (if

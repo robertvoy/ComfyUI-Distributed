@@ -595,6 +595,7 @@ describe("Runpod serverless worker panel", () => {
             jobs: [{ job_id: "job-1", status: "RUNNING", worker_id: "w5", execution_id: "exec-1" }],
         };
         globalThis.fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({ token: "a".repeat(64) }))
             .mockResolvedValueOnce({ ok: true, status: 200, json: vi.fn().mockResolvedValue({ ok: true, message: "Endpoint test passed" }) })
             .mockResolvedValueOnce({ ok: true, status: 200, json: vi.fn().mockResolvedValue(statusPayload) })
             .mockResolvedValueOnce({ ok: true, status: 200, json: vi.fn().mockResolvedValue({ ok: true }) });
@@ -604,11 +605,12 @@ describe("Runpod serverless worker panel", () => {
             await expect(client.getServerlessStatus("w5")).resolves.toEqual(statusPayload);
             await client.cancelServerlessWorker("w5");
 
-            expect(globalThis.fetch).toHaveBeenNthCalledWith(1, "http://localhost:8188/distributed/serverless/test", expect.objectContaining({
+            expect(globalThis.fetch).toHaveBeenNthCalledWith(1, "http://localhost:8188/distributed/request-token", expect.any(Object));
+            expect(globalThis.fetch).toHaveBeenNthCalledWith(2, "http://localhost:8188/distributed/serverless/test", expect.objectContaining({
                 method: "POST", body: JSON.stringify({ worker_id: "w5" }),
             }));
-            expect(globalThis.fetch).toHaveBeenNthCalledWith(2, "http://localhost:8188/distributed/serverless/status/w5", expect.any(Object));
-            expect(globalThis.fetch).toHaveBeenNthCalledWith(3, "http://localhost:8188/distributed/serverless/cancel", expect.objectContaining({
+            expect(globalThis.fetch).toHaveBeenNthCalledWith(3, "http://localhost:8188/distributed/serverless/status/w5", expect.any(Object));
+            expect(globalThis.fetch).toHaveBeenNthCalledWith(4, "http://localhost:8188/distributed/serverless/cancel", expect.objectContaining({
                 method: "POST", body: JSON.stringify({ worker_id: "w5" }),
             }));
         } finally {
@@ -646,11 +648,13 @@ describe("Runpod serverless worker panel", () => {
         const originalFetch = globalThis.fetch;
         const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
         const secret = "never-log-this-runpod-key";
-        globalThis.fetch = vi.fn().mockResolvedValue({
-            ok: false,
-            status: 400,
-            json: vi.fn().mockResolvedValue({ message: `Rejected key ${secret}` }),
-        });
+        globalThis.fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({ token: "a".repeat(64) }))
+            .mockResolvedValue({
+                ok: false,
+                status: 400,
+                json: vi.fn().mockResolvedValue({ message: `Rejected key ${secret}` }),
+            });
         try {
             const client = createApiClient("http://localhost:8188");
             await expect(client.updateWorker("w-secret", { api_key: secret })).rejects.toThrow("[redacted]");
@@ -681,7 +685,9 @@ describe("Runpod serverless worker panel", () => {
 
     it("cancels each enabled serverless worker once and routes direct interrupts through the master", async () => {
         const originalFetch = globalThis.fetch;
-        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+        globalThis.fetch = vi.fn()
+            .mockResolvedValueOnce(Response.json({ token: "a".repeat(64) }))
+            .mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
         vi.useFakeTimers();
         const button = {
             textContent: "Interrupt Workers", style: { cssText: "" }, disabled: false,
@@ -704,9 +710,9 @@ describe("Runpod serverless worker panel", () => {
             expect(extension.api.cancelServerlessWorker).toHaveBeenCalledTimes(2);
             expect(extension.api.cancelServerlessWorker).toHaveBeenNthCalledWith(1, "s1");
             expect(extension.api.cancelServerlessWorker).toHaveBeenNthCalledWith(2, "s2");
-            expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-            expect(globalThis.fetch.mock.calls[0][0]).toBe("http://localhost:8188/distributed/worker_action");
-            expect(JSON.parse(globalThis.fetch.mock.calls[0][1].body)).toEqual({ worker_id: "local", action: "interrupt" });
+            expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+            expect(globalThis.fetch.mock.calls[1][0]).toBe("http://localhost:8188/distributed/worker_action");
+            expect(JSON.parse(globalThis.fetch.mock.calls[1][1].body)).toEqual({ worker_id: "local", action: "interrupt" });
         } finally {
             vi.runOnlyPendingTimers();
             vi.useRealTimers();

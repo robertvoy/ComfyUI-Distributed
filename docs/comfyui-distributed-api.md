@@ -33,6 +33,18 @@ If a load-balanced worker submission loses its acknowledgement, the master holds
 
 ---
 
+## Request protection
+
+The panel handles this automatically. Upgrade the master and all direct workers together, restart them and hard-refresh open ComfyUI tabs. Existing workflows and [worker approvals](worker-permissions.md) need no new fields. Runpod Serverless endpoints do not need this handshake.
+
+**Scripts and integrations:**
+
+1. Send `GET /distributed/request-token` with `X-Distributed-Request: 1` to the ComfyUI instance you will call. Read `token` from the JSON response.
+2. Send `X-Distributed-Token: <token>` on every Distributed write (including queue, control, callbacks and deletes) and on the `/distributed/worker_ws` handshake. The same rules apply under `/api/distributed/`. Ordinary GETs and core ComfyUI requests such as `/prompt` do not need the token.
+3. Keep the token in memory only, scoped to that instance. Never put it in a URL, workflow or log, follow redirects with it, or forward it to a provider. A restart changes the token. Only a `403` with `X-Distributed-Guard: invalid-token` means the guard stopped the request before the handler ran. In that case, fetch a new token and try once more. Don't replay jobs after timeouts or other errors.
+
+**This blocks cross-site browser requests, not untrusted clients.** Anyone who can directly access ComfyUI can fetch the token. Keep ComfyUI private or put authentication in front of it. Serve the panel and API from the same origin. A reverse proxy must preserve the public `Host` (including any non-default port), browser origin headers and the `X-Distributed-*` headers. Don't cache the token response.
+
 ## Endpoint: `POST /distributed/queue`
 
 Queue a workflow for distributed execution.
@@ -44,6 +56,7 @@ Queue a workflow for distributed execution.
 ### Headers
 
 - `Content-Type: application/json`
+- `X-Distributed-Token: <token>` from the [master](#request-protection)
 
 ### Request Body
 
@@ -122,14 +135,14 @@ $cfg.workers | Select-Object id,name,enabled,host,port,type | Format-Table -Auto
 
 - `200` — queued.
 - `400` — invalid body, workflow or selection.
-- `403` — missing worker approval or explicitly disabled Serverless pool. Check settings before resubmitting.
+- `403` — [request protection](#request-protection), missing worker approval or an explicitly disabled Serverless pool. Check the reason before resubmitting.
 - `500` — orchestration/dispatch failure (see server logs for details).
 
 ---
 
 ## Worker requirements (important)
 
-For a worker to participate, it must be reachable from the master. By default:
+The master must be able to fetch a request token from each direct worker. Workers returning results must be able to fetch a separate token from the approved master callback address. Both sides do this automatically. By default:
 
 - WebSocket probe and dispatch: `<worker-base>/distributed/worker_ws` must accept the connection.
 
@@ -154,6 +167,10 @@ bridge/provider contract.
 ### URL
 
 - `http://<master-host>:<master-port>/distributed/job_complete`
+
+### Headers
+
+- `X-Distributed-Token: <token>` from the [master](#request-protection) for both JSON and multipart requests.
 
 ### JSON request body
 
@@ -204,7 +221,7 @@ non-exact compatibility fallbacks and request limits.
 
 ### CORS note
 
-Use the master’s own origin for browser requests. A separate cross-origin app needs an appropriately restricted CORS policy; the Distributed panel does not need unrestricted CORS.
+Cross-origin browser writes are refused even with permissive CORS. Serve the browser app from the master’s own origin or use an authenticated server-side integration.
 
 ---
 
@@ -238,10 +255,13 @@ Proxy endpoint on master that fetches logs from a configured remote/cloud worker
 
 ### 1) Minimal `curl` request envelope
 
+Requires `jq`. Read the token into a header through stdin, not a command-line argument.
+
 ```bash
-curl -X POST "http://127.0.0.1:8188/distributed/queue" \
-  -H "Content-Type: application/json" \
-  -d @payload.json
+base=http://127.0.0.1:8188/distributed
+token=$(curl -fsS -H 'X-Distributed-Request: 1' "$base/request-token" | jq -er '.token') &&
+  printf 'X-Distributed-Token: %s\n' "$token" |
+  curl -fsS -H @- -H 'Content-Type: application/json' --data-binary @payload.json "$base/queue"
 ```
 
 `payload.json` must contain a complete ComfyUI API-format prompt. The abbreviated envelope below illustrates the request shape but is not directly executable:
@@ -264,43 +284,40 @@ Export or construct a valid API-format prompt with all required node inputs and 
 ### 2) Python (`requests`)
 
 ```python
+import json
+from pathlib import Path
 import requests
 
-url = "http://127.0.0.1:8188/distributed/queue"
-payload = {
-    "prompt": {...},
-    "workflow": {...},
-    "client_id": "external-client",
-    "delegate_master": False,
-    "enabled_worker_ids": ["1", "2"],
-}
-
-r = requests.post(url, json=payload, timeout=60)
+base = "http://127.0.0.1:8188/distributed"
+payload = json.loads(Path("payload.json").read_text(encoding="utf-8"))
+r = requests.get(f"{base}/request-token", headers={"X-Distributed-Request": "1"},
+                 timeout=5, allow_redirects=False)
+r.raise_for_status()
+token = r.json()["token"]
+r = requests.post(f"{base}/queue", headers={"X-Distributed-Token": token},
+                  json=payload, timeout=60, allow_redirects=False)
 r.raise_for_status()
 print(r.json())
 ```
 
-### 3) JavaScript (`fetch`)
+### 3) JavaScript (`fetch` from the master's origin)
 
 ```js
-const url = "http://127.0.0.1:8188/distributed/queue";
-
-const payload = {
-  prompt: {/* ... */},
-  workflow: {/* ... */},
-  client_id: "external-client",
-  delegate_master: false,
-  enabled_worker_ids: ["1", "2"],
-};
-
-const resp = await fetch(url, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(payload),
-});
-
-if (!resp.ok) throw new Error(await resp.text());
-console.log(await resp.json());
+async function queueDistributed(payload) {
+  const options = { mode: "same-origin", redirect: "error", cache: "no-store" };
+  const reply = await fetch("/distributed/request-token", {
+    ...options, headers: { "X-Distributed-Request": "1" },
+  });
+  if (!reply.ok) throw new Error("Cannot get a Distributed request token");
+  const { token } = await reply.json();
+  const response = await fetch("/distributed/queue", {
+    ...options, method: "POST",
+    headers: { "Content-Type": "application/json", "X-Distributed-Token": token },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
 ```
 
 ---

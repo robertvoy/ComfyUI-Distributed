@@ -64,6 +64,7 @@ def _load(loop):
             job_store=importlib.import_module(f"{PKG}.upscale.job_store"),
             routes=importlib.import_module(f"{PKG}.api.usdu_routes"),
             network=importlib.import_module(f"{PKG}.utils.network"),
+            guard=importlib.import_module(f"{PKG}.utils.request_guard"),
             jobs=prompt_server.distributed_pending_tile_jobs,
         )
         importlib.import_module(f"{PKG}.utils.async_helpers").get_server_loop = lambda: loop
@@ -118,6 +119,9 @@ class RefusedWorkerTests(unittest.TestCase):
             return await routes.submit_tiles_endpoint(request)
 
         app = web.Application()
+        server = types.SimpleNamespace(app=app, routes=web.RouteTableDef())
+        self.modules.guard.install_request_guard(server)
+        app.add_routes(server.routes)
         app.router.add_get("/distributed/job_status", routes.job_status_endpoint)
         app.router.add_post("/distributed/heartbeat", routes.heartbeat_endpoint)
         app.router.add_post("/distributed/request_image", request_image)

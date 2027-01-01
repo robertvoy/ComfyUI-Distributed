@@ -67,6 +67,8 @@ ComfyUI Distributed supports four types of workers:
 
 > **1.8 migration:** Existing workers need one [host-side permissions review](docs/worker-permissions.md). Saving or discovering a worker no longer grants access. Master-only runs need no policy. Turning a Serverless pool off blocks new paid submissions, even by explicit ID, without cancelling existing jobs.
 
+> **Request protection:** Update and restart the master and direct workers together, then hard-refresh ComfyUI. The panel handles tokens automatically. [External scripts need a request header](docs/comfyui-distributed-api.md#request-protection).
+
 1. **Clone this repository** into your ComfyUI custom nodes directory:
    ```bash
    git clone https://github.com/robertvoy/ComfyUI-Distributed.git
