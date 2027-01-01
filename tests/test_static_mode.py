@@ -281,6 +281,9 @@ class _FakeStaticMaster(static_mode.StaticModeMixin):
     async def _get_next_tile_index(self, _multi_job_id):
         return self.tile_sequence.pop(0) if self.tile_sequence else None
 
+    async def _take_unfinished_tiles(self, _multi_job_id):
+        return [tile for tile in self.tile_sequence if tile is not None]
+
     async def _get_all_completed_tasks(self, _multi_job_id):
         return dict(self.collected)
 

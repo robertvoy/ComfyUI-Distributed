@@ -26,7 +26,7 @@ class StaticModeMixin:
 
     Expected co-mixins on `self`:
     - TileOpsMixin (`calculate_tiles`, tile extract/blend helpers).
-    - JobStateMixin (`_get_next_tile_index`, `_get_all_completed_tasks`, requeue checks).
+    - JobStateMixin (`_get_next_tile_index`, `_take_unfinished_tiles`, `_get_all_completed_tasks`, requeue checks).
     - WorkerCommsMixin (`send_tiles_batch_to_master`, `_request_tile_from_master`, `_send_heartbeat_to_master`).
     """
 
@@ -176,11 +176,14 @@ class StaticModeMixin:
         tile_mask = tile_masks[tile_id]
         out_bs = processed_batch.shape[0] if hasattr(processed_batch, "shape") else batch_size
         processed_items = min(batch_size, out_bs)
-        for b in range(processed_items):
-            tile_pil = tensor_to_pil(processed_batch, b)
-            if tile_pil.size != (ew, eh):
-                tile_pil = tile_pil.resize((ew, eh), Image.LANCZOS)
-            result_images[b] = self.blend_tile(result_images[b], tile_pil, x1, y1, (ew, eh), tile_mask, padding)
+        # Mark every image done, even one the sampler returned nothing for: otherwise the
+        # tile counts as unfinished and is rendered and blended a second time.
+        for b in range(batch_size):
+            if b < processed_items:
+                tile_pil = tensor_to_pil(processed_batch, b)
+                if tile_pil.size != (ew, eh):
+                    tile_pil = tile_pil.resize((ew, eh), Image.LANCZOS)
+                result_images[b] = self.blend_tile(result_images[b], tile_pil, x1, y1, (ew, eh), tile_mask, padding)
             global_idx = b * num_tiles_per_image + tile_id
             run_async_in_server_loop(
                 _mark_task_completed(multi_job_id, global_idx, {'batch_idx': b, 'tile_idx': tile_id}),
@@ -357,16 +360,14 @@ class StaticModeMixin:
                 debug_log(f"All {expected_total} tasks completed")
                 break
             
-            # If no active workers remain and there are pending tasks, return for local processing
+            # Once no worker is active and every result is drained, nothing else will arrive: return
+            # for local processing. A tile whose assignment got lost is not in the pending queue.
             prompt_server = ensure_tile_jobs_initialized()
             async with prompt_server.distributed_tile_jobs_lock:
                 job_data = prompt_server.distributed_pending_tile_jobs.get(multi_job_id)
-                if isinstance(job_data, TileJobState):
-                    pending_queue = job_data.pending_tasks
-                    active_workers = list(job_data.worker_status.keys())
-                    if pending_queue and not pending_queue.empty() and len(active_workers) == 0:
-                        log(f"No active workers remaining with {expected_total - completed_count} tasks pending. Returning for local processing.")
-                        break
+                if isinstance(job_data, TileJobState) and not job_data.worker_status and job_data.queue.empty():
+                    log(f"No active workers remaining with {expected_total - completed_count} tasks pending. Returning for local processing.")
+                    break
             
             # Wait a bit before next check
             await asyncio.sleep(0.1)
@@ -495,20 +496,14 @@ class StaticModeMixin:
                 if completed_count < total_tiles:
                     log(f"Processing remaining {total_tiles - completed_count} tasks locally after worker failures")
                 
-                    # Process any remaining pending tasks (batched-per-tile)
-                    while True:
+                    # Process every unfinished tile (batched-per-tile)
+                    unfinished_tiles = run_async_in_server_loop(
+                        self._take_unfinished_tiles(multi_job_id),
+                        timeout=5.0
+                    )
+                    for tile_id in unfinished_tiles:
                         # Check for user interruption
                         comfy.model_management.throw_exception_if_processing_interrupted()
-
-                        # Get next tile_id from pending queue
-                        tile_id = run_async_in_server_loop(
-                            self._get_next_tile_index(multi_job_id),
-                            timeout=5.0,
-                            cancel_on_timeout=True,
-                        )
-
-                        if tile_id is None:
-                            break
 
                         self._master_process_one_tile(
                             tile_id,
@@ -537,6 +532,13 @@ class StaticModeMixin:
                             width,
                             height,
                         )
+
+                    # A worker may have delivered such a tile for part of the batch. It is blended
+                    # already, so fetch again rather than blend the worker's copy on top.
+                    collected_tasks = run_async_in_server_loop(
+                        self._get_all_completed_tasks(multi_job_id),
+                        timeout=5.0
+                    )
             else:
                 # Master processed all tiles
                 collected_tasks = run_async_in_server_loop(
