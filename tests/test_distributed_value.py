@@ -192,6 +192,25 @@ class DistributedValueTests(unittest.TestCase):
         self.assertEqual(result, ("hello",))
         self.assertIsInstance(result[0], str)
 
+    def test_int_overflow_preserves_default(self):
+        for raw in ("1e400", "-1e400", "inf"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.node.distribute(raw, '{"_type":"INT"}'), (raw,))
+
+    def test_invalid_worker_int_uses_coerced_default(self):
+        for raw in ("1e400", "-1e400", "inf", None, [1]):
+            with self.subTest(raw=raw):
+                values = json.dumps({"_type": "INT", "1": raw})
+                self.assertEqual(self.node.distribute("9", values, True, "worker_0"), (9,))
+
+    def test_worker_honours_zero_and_false(self):
+        for kind, raw in (("INT", 0), ("FLOAT", 0.0), ("BOOLEAN", False)):
+            with self.subTest(kind=kind):
+                values = json.dumps({"_type": kind, "1": raw})
+                result, = self.node.distribute("9", values, True, "worker_0")
+                self.assertEqual(result, raw)
+                self.assertIs(type(result), type(raw))
+
     def test_int_coerce_handles_float_string(self):
         """INT coercion of '3.7' should truncate to 3."""
         values = json.dumps({"_type": "INT", "1": "3.7"})
