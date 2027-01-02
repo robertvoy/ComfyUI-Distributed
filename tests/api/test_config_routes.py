@@ -1,4 +1,5 @@
 import copy
+import importlib
 import importlib.util
 import sys
 import types
@@ -63,14 +64,13 @@ def _load_config_routes_module():
     logging_module.log = lambda *_args, **_kwargs: None
     sys.modules[f"{package_name}.utils.logging"] = logging_module
 
-    network_module = types.ModuleType(f"{package_name}.utils.network")
+    # The real module: saved hosts must round-trip through the real URL builder.
+    network_module = importlib.import_module(f"{package_name}.utils.network")
 
     async def _handle_api_error(_request, error, status=500):
         return _FakeResponse({"status": "error", "message": str(error)}, status=status)
 
     network_module.handle_api_error = _handle_api_error
-    network_module.normalize_host = lambda value: value
-    sys.modules[f"{package_name}.utils.network"] = network_module
 
     default_config = {
         "workers": [],
@@ -97,6 +97,7 @@ def _load_config_routes_module():
         json_response=lambda payload, status=200: _FakeResponse(payload, status=status)
     )
     module._serverless_secret_store = lambda: _EmptySecretStore()
+    module.build_master_url = network_module.build_master_url
 
     return module
 
@@ -210,6 +211,43 @@ class BulkConfigServerOwnedStateTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status, 400)
         self.assertEqual(cfg["settings"]["worker_timeout_seconds"], 60)
+
+
+class MasterHostTests(unittest.IsolatedAsyncioTestCase):
+    """The saved Host must give workers the return address the user entered."""
+
+    async def _return_address(self, host):
+        cfg = {"workers": [], "master": {"name": "Master"}, "settings": {}, "tunnel": {}}
+        with patch.object(config_routes, "load_config", return_value=cfg), patch.object(
+            config_routes, "save_config", return_value=True
+        ):
+            response = await config_routes.update_master_endpoint(_FakeRequest({"host": host}))
+        self.assertEqual(response.status, 200)
+        prompt_server = types.SimpleNamespace(address="127.0.0.1", port=8188)
+        return config_routes.build_master_url(config=cfg, prompt_server_instance=prompt_server)
+
+    async def test_https_is_kept(self):
+        for entered, expected in (
+            ("https://master.example.com", "https://master.example.com"),
+            ("  HTTPS://master.example.com/path  ", "https://master.example.com"),
+            ("https://master.example.com:8443", "https://master.example.com:8443"),
+            ("https://demo.trycloudflare.com", "https://demo.trycloudflare.com"),
+        ):
+            with self.subTest(entered=entered):
+                self.assertEqual(await self._return_address(entered), expected)
+
+    async def test_other_addresses_still_use_the_master_port(self):
+        for entered, expected in (
+            ("192.168.1.10", "http://192.168.1.10:8188"),
+            ("http://192.168.1.10", "http://192.168.1.10:8188"),
+            ("http://192.168.1.10:8001", "http://192.168.1.10:8001"),
+            ("master.example.com:443", "https://master.example.com"),
+            ("", "http://127.0.0.1:8188"),
+            ("https://", "http://127.0.0.1:8188"),
+            (None, "http://127.0.0.1:8188"),
+        ):
+            with self.subTest(entered=entered):
+                self.assertEqual(await self._return_address(entered), expected)
 
 
 class UpdateSettingValidationTests(unittest.IsolatedAsyncioTestCase):
