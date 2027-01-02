@@ -75,7 +75,7 @@ Install ComfyUI, Distributed and the workflow dependencies on the rented machine
 
 ### Connect the cloud worker
 
-1. Start the master. In the master card, set **Host** to the protected return address, e.g. `https://master.example.com:443`, and save. Include `:443`, or a custom domain is saved as plain HTTP on the master's own port. If using **Enable Cloudflare Tunnel**, read the [public tunnel requirements](worker-permissions.md#public-tunnels) first.
+1. Start the master. In the master card, set **Host** to the protected return address, e.g. `https://master.example.com`, and save. On version 1.8.1 or earlier, add `:443` to the address. If using **Enable Cloudflare Tunnel**, read the [public tunnel requirements](worker-permissions.md#public-tunnels) first.
 2. Choose **Add New Worker → Cloud**. Enter a name, the worker's HTTPS hostname (for example `gpu.example.com`) and port (usually `443`). Save.
 3. [Approve the worker and callback](worker-permissions.md#returning-results), refresh permissions and enable the worker. Review the approvals whenever either address changes.
 

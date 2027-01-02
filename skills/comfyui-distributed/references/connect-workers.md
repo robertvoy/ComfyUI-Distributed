@@ -30,7 +30,7 @@ Write down two addresses:
 - **Worker address:** where the master sends jobs, such as `http://192.168.1.20:8188`
 - **Return address:** where the worker sends images, such as `http://192.168.1.10:8188`. Enter this as **Host** on the master's card, and always include the port. For HTTPS, use `https://master.example.com:443`.
 
-Distributed saves the host without `http://` or `https://`, so don't worry when the prefix disappears. Without `:443`, a custom HTTPS address is treated as `http://` on the master's own port.
+Distributed saves the host without `http://`, so don't worry when that prefix disappears. Version 1.8.1 and earlier drop `https://` too, and then treat a custom address without `:443` as `http://` on the master's own port.
 
 Only the master needs these settings. On the worker, you only add an approval.
 

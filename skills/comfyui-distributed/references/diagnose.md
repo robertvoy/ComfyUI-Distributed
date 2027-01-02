@@ -28,7 +28,7 @@ Search the logs for `Distributed`, `Failed to send`, `approval` and `Traceback`.
 
 ## Find the first failure
 
-1. **Is the return address right?** For a remote or cloud worker, `master.host` must be the **master's** address and port, as seen from the worker. It's saved without `http://` or `https://`. A wrong address can still be approved and show `ready`.
+1. **Is the return address right?** For a remote or cloud worker, `master.host` must be the **master's** address and port, as seen from the worker. It's saved without `http://`, and version 1.8.1 or earlier drops `https://` too. A wrong address can still be approved and show `ready`.
 2. **Is it approved?** Look at `worker_policy` for this worker on the master.
    - `needs_approval`: its address, port, GPU or ID doesn't match `workers.json`. Changing any of them means approving it again.
    - `review`: its settings are invalid. Old **Extra Args** are a common cause.

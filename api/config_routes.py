@@ -92,9 +92,21 @@ _WORKER_FIELDS = [
     ("type", None, False),
 ]
 
+
+def _normalize_master_host(value):
+    """Keep an explicit https://, which build_master_url cannot infer for a custom domain.
+
+    http:// is still dropped, so an address without a port gets the master's own.
+    """
+    host = normalize_host(value)
+    if host and isinstance(value, str) and value.strip().lower().startswith("https://"):
+        return f"https://{host}"
+    return host
+
+
 _MASTER_FIELDS = [
     ("name", None, False),
-    ("host", normalize_host, True),
+    ("host", _normalize_master_host, True),
     ("port", None, False),
     ("cuda_device", None, False),
     ("extra_args", None, False),
