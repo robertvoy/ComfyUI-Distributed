@@ -26,9 +26,14 @@ import torch
 
 from . import codec
 from .codec import MAX_PAYLOAD_BYTES
+from .contract import MAX_DECODED_BYTES
 from .image_transfer import DEFAULT_FORMAT, DEFAULT_QUALITY, validate_options
 
 MAX_FRAMES = 240
+# Callers that pass ``max_decoded_bytes`` (Serverless Collector results) budget the
+# finished tensor and the few frames a decoder holds, not every frame at once.
+MAX_VIDEO_FRAMES = MAX_FRAMES * 4
+_DECODER_FRAMES = 17  # A full 16-picture reference buffer plus the current frame.
 MAX_DIMENSION = 8192
 MAX_DESCRIPTOR_BYTES = 64 * 1024
 MAX_CONTAINER_ELEMENTS = 16384
@@ -80,10 +85,20 @@ def _padded_size(fmt, height, width):
     return height, width
 
 
-def _shape_budget(shape, fmt, limit, itemsize=4, alpha_size=0, coded_frames=None):
+def _decoded_limit(value, limit):
+    if value is None:
+        return limit
+    if type(value) is not int or value < 0:
+        raise ValueError("max_decoded_bytes must be a nonnegative integer")
+    return min(value, MAX_DECODED_BYTES)
+
+
+def _shape_budget(shape, fmt, limit, itemsize=4, alpha_size=0, coded_frames=None, packet_frames=None):
+    """``packet_frames`` (the most frames in one packet) selects the streamed budget."""
     size = codec._tensor_size("IMAGE", shape, itemsize, limit)
     count, height, width, _ = shape
-    if count > MAX_FRAMES or max(height, width) > MAX_DIMENSION:
+    streamed = packet_frames is not None
+    if count > (MAX_VIDEO_FRAMES if streamed and fmt in _VIDEO_CODECS else MAX_FRAMES) or max(height, width) > MAX_DIMENSION:
         raise ValueError("IMAGE frame count or dimensions exceed limit")
     ph, pw = _padded_size(fmt, height, width)
     # Reserve output and padded RGBA-sized decoded buffers BEFORE allocation.
@@ -94,6 +109,9 @@ def _shape_budget(shape, fmt, limit, itemsize=4, alpha_size=0, coded_frames=None
     native_count = max(count, coded_frames or count)
     if native_count > MAX_FRAMES * 4:
         raise ValueError("IMAGE coded frame count exceeds limit")
+    if streamed:
+        # _decode_video yields each packet's frames before decoding the next one.
+        native_count = packet_frames + _DECODER_FRAMES if fmt in _VIDEO_CODECS else 1
     pixels = codec._tensor_size("IMAGE", [native_count, bh, bw, 4], 4, limit)
     if size + pixels + alpha_size > limit:
         raise ValueError("IMAGE decoded aggregate exceeds byte limit")
@@ -253,11 +271,11 @@ def _encode_video(frames, fmt, quality, height, width, limit):
         raise ValueError("IMAGE software video encode failed (codec, dimensions or byte limit)") from None
 
 
-def _encode_preflight(shape, itemsize, fmt, limit):
+def _encode_preflight(shape, itemsize, fmt, limit, packet_frames=None):
     """The size/shape checks encode_image (and the worker's decode_image) apply."""
     codec._tensor_size("IMAGE", shape, itemsize, limit)
     alpha_size = shape[0] * shape[1] * shape[2] * itemsize if shape[-1] == 4 else 0
-    return _shape_budget(shape, fmt, limit, itemsize, alpha_size)
+    return _shape_budget(shape, fmt, limit, itemsize, alpha_size, packet_frames=packet_frames)
 
 
 def can_encode_image(shape, itemsize, transfer_format, max_bytes=MAX_PAYLOAD_BYTES):
@@ -281,8 +299,12 @@ def can_encode_image(shape, itemsize, transfer_format, max_bytes=MAX_PAYLOAD_BYT
 
 
 def encode_image(value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFAULT_QUALITY,
-                 max_bytes=MAX_PAYLOAD_BYTES):
-    """Return (descriptor, bytes); reject unsupported inputs, never fall back."""
+                 max_bytes=MAX_PAYLOAD_BYTES, max_decoded_bytes=None):
+    """Return (descriptor, bytes); reject unsupported inputs, never fall back.
+
+    ``max_bytes`` bounds the encoded bytes. ``max_decoded_bytes`` may allow a larger
+    tensor; the receiver must pass it to ``decode_image`` too.
+    """
     fmt, quality = validate_options(transfer_format, transfer_quality)
     if fmt == "exact":
         return codec.encode_payload("IMAGE", value, max_bytes=max_bytes)
@@ -295,7 +317,9 @@ def encode_image(value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFA
         raise ValueError("Unsupported IMAGE dtype")
     shape = list(value.shape)
     itemsize = value.element_size()
-    ph, pw = _encode_preflight(shape, itemsize, fmt, limit)
+    decoded_limit = _decoded_limit(max_decoded_bytes, limit)
+    streamed = max_decoded_bytes is not None
+    ph, pw = _encode_preflight(shape, itemsize, fmt, decoded_limit, 1 if streamed else None)
     alpha_size = shape[0] * shape[1] * shape[2] * itemsize if shape[-1] == 4 else 0
     if not torch.isfinite(value).all().item():
         raise ValueError("IMAGE values must be finite")
@@ -315,7 +339,8 @@ def encode_image(value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFA
         parts = [_encode_video(frames(), fmt, quality, ph, pw, budget)]
         header = _video_header(parts[0], fmt, ph, pw, shape[0])
         coded_frames = _coded_frame_bound(parts[0], fmt, header)
-        _shape_budget(shape, fmt, limit, itemsize, alpha_size, coded_frames)
+        _shape_budget(shape, fmt, decoded_limit, itemsize, alpha_size, coded_frames,
+                      _packet_frame_bound(parts[0], fmt, header) if streamed else None)
     else:
         parts = []
         for frame in frames():
@@ -570,6 +595,11 @@ def _coded_frame_bound(data, fmt, header):
     return total
 
 
+def _packet_frame_bound(data, fmt, header):
+    config, packets = header
+    return max(_coded_frame_bound(data, fmt, (config, [packet])) for packet in packets)
+
+
 def _decode_video(data, fmt, height, width, count, header):
     av = _import_av()
     maximum = ((height + 63) // 64 * 64) * ((width + 63) // 64 * 64)
@@ -595,7 +625,7 @@ def _decode_video(data, fmt, height, width, count, header):
         raise ValueError("IMAGE decoded frame count mismatch")
 
 
-def decode_image(descriptor, payload, *, max_bytes=MAX_PAYLOAD_BYTES):
+def decode_image(descriptor, payload, *, max_bytes=MAX_PAYLOAD_BYTES, max_decoded_bytes=None):
     """Decode to an independent contiguous CPU tensor after bounded preflight."""
     limit = codec._byte_limit(max_bytes)
     if not isinstance(descriptor, dict):
@@ -614,15 +644,17 @@ def decode_image(descriptor, payload, *, max_bytes=MAX_PAYLOAD_BYTES):
         raise ValueError("IMAGE payload must be bytes")
     if len(payload) > limit:
         raise ValueError("IMAGE payload exceeds byte limit")
+    decoded_limit = _decoded_limit(max_decoded_bytes, limit)
+    streamed = max_decoded_bytes is not None
     shape = descriptor["shape"]
     if type(descriptor["dtype"]) is not str or descriptor["dtype"] not in codec._DTYPES:
         raise ValueError("Unsupported IMAGE descriptor dtype")
     dtype, itemsize = codec._DTYPES[descriptor["dtype"]]
-    codec._tensor_size("IMAGE", shape, itemsize, limit)
+    codec._tensor_size("IMAGE", shape, itemsize, decoded_limit)
     alpha_size, _ = _alpha_metadata(descriptor["alpha"], shape, limit)
     if alpha_size and descriptor["alpha"]["descriptor"]["dtype"] != descriptor["dtype"]:
         raise ValueError("IMAGE alpha dtype mismatch")
-    ph, pw = _shape_budget(shape, fmt, limit, itemsize, alpha_size)
+    ph, pw = _shape_budget(shape, fmt, decoded_limit, itemsize, alpha_size, packet_frames=1 if streamed else None)
     count, height, width, channels = shape
     lengths = descriptor["parts"]
     if type(lengths) is not list or len(lengths) != (1 if fmt in _VIDEO_CODECS else count):
@@ -642,7 +674,8 @@ def decode_image(descriptor, payload, *, max_bytes=MAX_PAYLOAD_BYTES):
         if fmt in _VIDEO_CODECS:
             video_header = _video_header(parts[0], fmt, ph, pw, count)
             coded_frames = _coded_frame_bound(parts[0], fmt, video_header)
-            _shape_budget(shape, fmt, limit, itemsize, alpha_size, coded_frames)
+            _shape_budget(shape, fmt, decoded_limit, itemsize, alpha_size, coded_frames,
+                          _packet_frame_bound(parts[0], fmt, video_header) if streamed else None)
         else:
             for part in parts:
                 if _still_header(part, fmt) != (height, width):

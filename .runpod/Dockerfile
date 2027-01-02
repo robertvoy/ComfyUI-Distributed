@@ -7,6 +7,7 @@ RUN cd /comfyui \
  && git checkout -q v0.50.0 \
  && uv pip install --python /opt/venv/bin/python -r requirements.txt
 
-COPY .runpod/handler.py /setup/handler.py
+COPY .runpod/handler.py .runpod/worker.py /setup/.runpod/
+COPY serverless_bridge /setup/serverless_bridge
 
-CMD ["/opt/venv/bin/python", "-u", "/setup/handler.py"]
+CMD ["/opt/venv/bin/python", "-u", "/setup/.runpod/handler.py"]

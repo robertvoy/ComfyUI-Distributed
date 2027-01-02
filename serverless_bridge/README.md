@@ -1,5 +1,9 @@
 # Standalone `comfy-media-v1` endpoint bridge
 
+**Using Runpod?** The [ready-made template](../.runpod/README.md) installs this bridge
+and handles jobs for you. Its [worker.py](../.runpod/worker.py) is also a working
+example of the supervisor described below.
+
 This directory is independently installable. It registers two internal Comfy V3
 nodes, `MediaImportV1` and `MediaExportV1`, and provides the asynchronous HTTP
 executor `execute_media_request`. It does **not** start ComfyUI, provision an

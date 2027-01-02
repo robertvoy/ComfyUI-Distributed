@@ -134,12 +134,14 @@ def encode_payload(kind: str, value, *, max_bytes: int = MAX_PAYLOAD_BYTES) -> t
     return descriptor, payload
 
 
-def decode_payload(kind: str, descriptor: dict, payload: bytes, *, max_bytes: int = MAX_PAYLOAD_BYTES):
+def decode_payload(kind: str, descriptor: dict, payload: bytes, *, max_bytes: int = MAX_PAYLOAD_BYTES,
+                   max_decoded_bytes: int | None = None):
     """Decode validated wire bytes into independent contiguous CPU tensors/text.
 
     All metadata, shape products and byte lengths are checked before tensor
     allocation. No GPU device discovery, transfers or object deserialization
     occur. AUDIO returns {'waveform': tensor, 'sample_rate': int}.
+    ``max_decoded_bytes`` applies only to compressed IMAGE payloads.
     """
     _validate_kind(kind)
     limit = _byte_limit(max_bytes)
@@ -155,7 +157,7 @@ def decode_payload(kind: str, descriptor: dict, payload: bytes, *, max_bytes: in
     if kind == "IMAGE" and descriptor.get("encoding") == "image-transfer-v1":
         # Lazy and IMAGE-only: exact tensors and other kinds stay unchanged.
         from .image_codec import decode_image
-        return decode_image(descriptor, payload, max_bytes=limit)
+        return decode_image(descriptor, payload, max_bytes=limit, max_decoded_bytes=max_decoded_bytes)
     if kind == "STRING":
         if set(descriptor) != {"encoding"} or descriptor["encoding"] != "utf8-v1":
             raise ValueError("Invalid STRING descriptor encoding or fields")

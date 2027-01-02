@@ -1,4 +1,6 @@
-# Serverless images and audio
+# Serverless video, images and audio
+
+**Simplest setup:** the [ready-made Runpod template](../.runpod/README.md) already includes the endpoint side of this page. For a clip, connect the frames and sound to **Distributed Collector**, set `transfer_format` to `h264`, and combine them into a file after the Collector.
 
 **Distributed Collector** (`DistributedCollector`) collects `IMAGE` and/or `AUDIO`
 from direct workers and serverless pools. There is no separate
@@ -15,7 +17,7 @@ See [legacy serverless setup](serverless-workers.md) for credentials and recover
 
 ## Use the Collector with a typed endpoint
 
-1. Prepare an endpoint with the [standalone media bridge](../serverless_bridge/README.md)
+1. Use the [ready-made template](../.runpod/README.md), or prepare an endpoint with the [standalone media bridge](../serverless_bridge/README.md)
    and the workflow's models/custom nodes. The endpoint needs only the bridge,
    **not the full ComfyUI-Distributed extension**.
 2. In the serverless worker settings, set **Endpoint media profile** to
@@ -86,9 +88,11 @@ Both master and endpoint must have this bridge revision for compressed image
 returns. Pillow handles still formats and CPU/software PyAV encoders handle video;
 unavailable codecs fail clearly rather than silently changing the selection.
 Compression can reduce result egress and inline response size, but does not relax
-encoded/decoded byte budgets or the input request limit. Compressed IMAGE batches
-are capped at 240 frames and 8192 pixels per dimension, with a conservative
-256 MiB aggregate decode budget (including codec scratch and alpha). Direct
+encoded/decoded byte budgets or the input request limit. Compressed Collector
+results are capped at 8192 pixels per dimension, 960 frames for the video formats
+(240 for still formats) and **4 GiB of decoded frames per job**, including a small
+allowance for the decoder. That is about 360 frames at 1280×720. Both the master and
+the endpoint need this version; older ones stop at a 256 MiB budget. Direct
 workers have different limits and non-exact compatibility fallbacks; see
 [result transfer](compressed-result-transfer.md). The bridge's internal
 `MediaExportV1` default is still `exact` for generic callers that omit controls;

@@ -1,4 +1,4 @@
-"""Prepare a Runpod worker for one ComfyUI workflow, then start Runpod's ComfyUI handler.
+"""Prepare a Runpod worker for one ComfyUI workflow, then start it.
 
 What to install comes only from the endpoint's own settings, never from a job:
 
@@ -25,6 +25,9 @@ from urllib.parse import unquote, urlsplit
 COMFY = Path("/comfyui")
 VOLUME = Path("/runpod-volume")
 START = "/start.sh"
+REPOSITORY = Path(__file__).resolve().parents[1]
+HANDLER = Path("/handler.py")
+IMAGE_HANDLER = Path("/runpod_image_handler.py")
 
 
 class SetupError(Exception):
@@ -172,6 +175,14 @@ def download(target, url, checksum):
         link.symlink_to(path)
 
 
+def install_media_support():
+    """Let the worker return video frames and audio as well as Runpod's image results."""
+    shutil.copytree(REPOSITORY / "serverless_bridge", COMFY / "custom_nodes" / "serverless_bridge", dirs_exist_ok=True)
+    if not IMAGE_HANDLER.exists():
+        HANDLER.rename(IMAGE_HANDLER)
+    shutil.copyfile(REPOSITORY / ".runpod" / "worker.py", HANDLER)
+
+
 def prepare(settings):
     # Check every setting first, so a typo fails before any download.
     nodes = parse_nodes(settings.get("CUSTOM_NODES", ""))
@@ -181,6 +192,7 @@ def prepare(settings):
         install_node(*node)
     for model in models:
         download(*model)
+    install_media_support()
 
 
 def main():

@@ -26,6 +26,83 @@
         }
       },
       "timeout": 300000
+    },
+    {
+      "name": "returns_video_and_sound",
+      "input": {
+        "workflow": {
+          "1": {
+            "class_type": "EmptyImage",
+            "inputs": {
+              "width": 64,
+              "height": 64,
+              "batch_size": 8,
+              "color": 3368652
+            }
+          },
+          "2": {
+            "class_type": "EmptyAudio",
+            "inputs": {
+              "duration": 0.5,
+              "sample_rate": 44100,
+              "channels": 1
+            }
+          },
+          "serverless:media:2680f5e46cdefed5e193c2923d9e114d804d8d4b4b3565372a51863c2cd44bc6": {
+            "class_type": "MediaExportV1",
+            "inputs": {
+              "request_id": "hub-test",
+              "binding_json": "{\"binding_id\": \"b:2680f5e46cdefed5e193c2923d9e114d804d8d4b4b3565372a51863c2cd44bc6\", \"collector_id\": \"3\", \"job_id\": \"hub-test\", \"participant_id\": \"serverless:hub:1\", \"node_id\": \"serverless:media:2680f5e46cdefed5e193c2923d9e114d804d8d4b4b3565372a51863c2cd44bc6\", \"socket\": \"audio\", \"kind\": \"AUDIO\"}",
+              "audio": [
+                "2",
+                0
+              ]
+            }
+          },
+          "serverless:media:2eda699d7cba46506e5ab9a352b401d66dae530a0825bf6daaa080f6bc33bb6d": {
+            "class_type": "MediaExportV1",
+            "inputs": {
+              "request_id": "hub-test",
+              "binding_json": "{\"binding_id\": \"b:2eda699d7cba46506e5ab9a352b401d66dae530a0825bf6daaa080f6bc33bb6d\", \"collector_id\": \"3\", \"job_id\": \"hub-test\", \"participant_id\": \"serverless:hub:1\", \"node_id\": \"serverless:media:2eda699d7cba46506e5ab9a352b401d66dae530a0825bf6daaa080f6bc33bb6d\", \"socket\": \"images\", \"kind\": \"IMAGE\"}",
+              "images": [
+                "1",
+                0
+              ],
+              "transfer_format": "h264",
+              "transfer_quality": 80
+            }
+          }
+        },
+        "images": [],
+        "media": {
+          "version": 1,
+          "profile": "comfy-media-v1",
+          "request_id": "hub-test",
+          "artifacts": [],
+          "inputs": [],
+          "outputs": [
+            {
+              "binding_id": "b:2eda699d7cba46506e5ab9a352b401d66dae530a0825bf6daaa080f6bc33bb6d",
+              "collector_id": "3",
+              "job_id": "hub-test",
+              "participant_id": "serverless:hub:1",
+              "node_id": "serverless:media:2eda699d7cba46506e5ab9a352b401d66dae530a0825bf6daaa080f6bc33bb6d",
+              "socket": "images",
+              "kind": "IMAGE"
+            },
+            {
+              "binding_id": "b:2680f5e46cdefed5e193c2923d9e114d804d8d4b4b3565372a51863c2cd44bc6",
+              "collector_id": "3",
+              "job_id": "hub-test",
+              "participant_id": "serverless:hub:1",
+              "node_id": "serverless:media:2680f5e46cdefed5e193c2923d9e114d804d8d4b4b3565372a51863c2cd44bc6",
+              "socket": "audio",
+              "kind": "AUDIO"
+            }
+          ]
+        }
+      },
+      "timeout": 300000
     }
   ],
   "config": {

@@ -12,7 +12,7 @@ workers do not need the full ComfyUI-Distributed extension installed.
 
 **No endpoint yet?** An AI agent can [build one for your workflow](../skills/comfyui-distributed/references/serverless-endpoint.md), or you can follow the same steps yourself.
 
-The simplest route is the [ready-made template](../.runpod/README.md), which installs your workflow's custom nodes and models for you. [Create an endpoint](https://get.runpod.io/comfyui-distributed-serverless) with the [settings in the guide](../skills/comfyui-distributed/references/serverless-endpoint.md#use-the-template).
+The simplest route is the [ready-made template](../.runpod/README.md), which installs your workflow's custom nodes and models for you, and supports video and audio. [Create an endpoint](https://get.runpod.io/comfyui-distributed-serverless) with the [settings in the guide](../skills/comfyui-distributed/references/serverless-endpoint.md#use-the-template).
 
 **New to Runpod?** [Sign up here](https://get.runpod.io/0bw29uf3ug0p) first. The `get.runpod.io` links are partner links that support this project.
 

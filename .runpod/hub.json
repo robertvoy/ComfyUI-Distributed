@@ -1,6 +1,6 @@
 {
   "title": "ComfyUI Distributed",
-  "description": "Run your own ComfyUI image workflow. List its custom nodes and models, no Docker needed.",
+  "description": "Run your own ComfyUI image, video or audio workflow. List its nodes and models, no Docker needed.",
   "type": "serverless",
   "category": "image",
   "iconUrl": "https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/main/web/distributed-logo-icon.png",
