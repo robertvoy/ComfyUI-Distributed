@@ -143,7 +143,7 @@ Read the job's error and the worker's log in the Runpod console before changing 
 | `GPU is not available` or `no kernel image is available` | The GPU or its driver doesn't suit the image. Check the CUDA setting. |
 | Out of memory | Choose a GPU with more memory |
 | The workflow finishes but the result is missing or too large | Large PNGs can exceed Runpod's response limit. Try a smaller image, or set up the S3 option in [Runpod's worker settings](https://github.com/runpod-workers/worker-comfyui/blob/main/docs/configuration.md). |
-| `ComfyUI media directories are unavailable` | The master has no `output` folder yet, which can happen on a new ComfyUI. Create it. Nothing was sent to Runpod. |
+| `ComfyUI media directories are unavailable` | On Distributed 1.8.1 or earlier, the master has no `output` folder yet. Create it, or update. Nothing was sent to Runpod. |
 | Still queued | The image is downloading, or the worker is **throttled** because no GPU of that type is free. Wait, or offer to add another GPU group and explain its price. |
 
 ## Finish

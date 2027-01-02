@@ -52,7 +52,7 @@ class ServerlessMediaError(ValueError):
 
 def _folder_roots(folder_paths):
     try:
-        roots = resolved_media_roots(folder_paths, strict=True)
+        roots = resolved_media_roots(folder_paths)
     except MediaRootsUnavailable:
         raise ServerlessMediaError("ComfyUI media directories are unavailable") from None
     return {kind: Path(root) for kind, root in roots.items()}

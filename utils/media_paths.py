@@ -17,13 +17,12 @@ class MediaRootsUnavailable(RuntimeError):
     """One of ComfyUI's approved media directories could not be resolved."""
 
 
-def resolved_media_roots(folder_paths, *, strict=False):
+def resolved_media_roots(folder_paths):
     """Return ``{kind: resolved_root}`` for ComfyUI's approved media folders.
 
     Only the input, output and temp getters are consulted; other ComfyUI
     folders (models, previews, user directories, ...) never become allowed
-    roots. ``strict`` additionally requires each root to exist, preserving the
-    serverless transport's previous ``Path.resolve(strict=True)`` behaviour.
+    roots. A root may not exist yet: ComfyUI creates ``output`` on first save.
     """
     roots = {}
     for kind in MEDIA_ROOT_NAMES:
@@ -38,8 +37,6 @@ def resolved_media_roots(folder_paths, *, strict=False):
             if not raw_root:
                 raise ValueError("media root is empty")
             root = os.path.realpath(raw_root)
-            if strict and not os.path.exists(root):
-                raise OSError("media root does not exist")
         except Exception:
             raise MediaRootsUnavailable(f"ComfyUI {kind} directory is unavailable") from None
         roots[kind] = root
