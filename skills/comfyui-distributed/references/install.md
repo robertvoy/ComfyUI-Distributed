@@ -37,7 +37,17 @@ There are no extra Python packages to install and nothing to build.
 
 Worker settings are saved in `gpu_config.json` **inside the extension's folder**. Deleting or replacing the folder deletes them, so copy that file somewhere safe first.
 
-Update with the method used to install it. For a Git copy, run `git status` first. If there are local changes, stop and ask. Otherwise run `git pull --ff-only`.
+Update with the method used to install it. For a Git copy, run `git status` first. If there are local changes, stop and ask. Otherwise:
+
+- **On a branch:** run `git pull --ff-only`.
+- **Pinned to a version** (`git status` says `Not currently on any branch` or `HEAD detached`): `git pull` fails here. Switch to the version you want instead:
+
+  ```bash
+  git fetch --tags
+  git switch --detach v1.9.0
+  ```
+
+On the Runpod Pod template, Distributed's version is chosen each time the Pod starts. Set it with `DISTRIBUTED_BRANCH` instead. See [Use a Runpod Pod](runpod-pod.md#deploy-it).
 
 Update the master and all its remote and cloud workers together. When moving from a version before 1.8, read `docs/worker-permissions.md`: existing workers need approval once.
 
