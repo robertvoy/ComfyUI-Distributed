@@ -1,6 +1,6 @@
 # Serverless video, images and audio
 
-**Simplest setup:** the [ready-made Runpod template](../.runpod/README.md) already includes the endpoint side of this page. For a clip, connect the frames and sound to **Distributed Collector**, set `transfer_format` to `h264`, and combine them into a file after the Collector.
+**Simplest setup:** the [ready-made Runpod template](../.runpod/README.md) already includes the endpoint side of this page. For a clip, connect the frames and optional audio to **Distributed Collector**, set `transfer_format` to `h264`, and combine them into a file after the Collector.
 
 **Distributed Collector** (`DistributedCollector`) collects `IMAGE` and/or `AUDIO`
 from direct workers and serverless pools. There is no separate
@@ -13,7 +13,7 @@ capability. It returns typed image/audio items to the Collector. The standalone
 bridge's generic contract also supports `MASK`, `STRING`, and native ComfyUI
 `VIDEO`, but that does not add those outputs to the Collector. Omitting
 `media_profile` still selects the image-only `legacy-image-v1` contract.
-See [legacy serverless setup](serverless-workers.md) for credentials and recovery.
+See [Serverless worker setup](serverless-workers.md) for credentials and recovery.
 
 ## Use the Collector with a typed endpoint
 
@@ -27,7 +27,7 @@ See [legacy serverless setup](serverless-workers.md) for credentials and recover
 3. Use **Distributed Collector** (`DistributedCollector`), connect `images`,
    `audio`, or both, and connect the corresponding outputs downstream. Image-only
    and audio-only workflows use the same node.
-4. Queue through Distributed. **Delegate Only** excludes local upstream
+4. Queue through Distributed. **Master orchestrator only** excludes local upstream
    generation; normal collection includes the master's local values.
 
 **Test Saved Endpoint** checks provider authentication/health, not bridge
@@ -154,7 +154,7 @@ invalidate a returned VIDEO.
 - The built-in master packs inputs inline and enforces **10,000,000 bytes for the
   complete serialized Runpod `/run` request**, including workflow, policy and
   base64. Legacy image reads also retain their 10,000,000-byte aggregate guard.
-  There is **no built-in master-side large-input uploader** in PR2.
+  There is **no built-in master-side large-input uploader**.
 - The endpoint defaults to inline results and caps its result JSON at
   **10,000,000 bytes**. Larger results require an operator-supplied publisher
   returning expiring public HTTPS artifact URLs. See the bridge guide for
@@ -180,13 +180,13 @@ Callback teardown has a separate 10-second grace; late callback exit does not
 clean retained files. Callbacks must be cooperative async code; synchronous
 event-loop blocking cannot be hard-timed-out.
 
-The endpoint operator must **quarantine the owning worker/environment, reconcile
+The ready-made template stops ComfyUI, refuses further jobs and requests a replacement worker when the bridge reports `MediaExecutionUncertain`.
+
+If you run your own handler, you must **quarantine the owning worker/environment, reconcile
 the local prompt and readers or terminate that environment, and establish that
 they have stopped before cleanup or worker reuse**. Do not automatically retry
 the request or turn every handler exception into a safely reusable terminal
 provider job. Master-side provider status/reconciliation alone is not proof
 that a surviving local Comfy process or callback has stopped.
 
-**Tested on Runpod:** with the ready-made template, a 49-frame 832×480 clip and its
-soundtrack were generated on a Runpod GPU and collected by the master. The cancellation
-and uncertainty behaviour above is covered by automated tests, not a live run.
+**Live cancellation test:** Runpod confirmed cancellation while interruptible ComfyUI test nodes were running on both the image and typed media routes. New jobs completed on fresh worker processes. This does not prove every custom node stops on cancellation. Ambiguous disconnects and callback teardown are covered by automated tests. See [verified results](serverless-workers.md#verified-on-runpod).

@@ -1,6 +1,6 @@
 # ComfyUI Distributed
 
-Run your own ComfyUI image, video or audio workflow on Runpod Serverless. List the custom nodes and models it needs, and the worker installs them when it starts. You don't need Docker.
+Run your own ComfyUI image, short video or audio workflow on Runpod Serverless. List the custom nodes and models it needs, and the worker installs them when it starts. You don't need Docker.
 
 Made for [ComfyUI-Distributed](https://github.com/robertvoy/ComfyUI-Distributed), which sends work from your own ComfyUI to this endpoint and brings the results back. It also accepts the same requests as Runpod's [ComfyUI worker](https://github.com/runpod-workers/worker-comfyui), which it's built on.
 
@@ -28,10 +28,10 @@ If a file name contains a space, write it as `%20`.
 In ComfyUI-Distributed:
 
 1. In the worker's settings, set **Endpoint media profile** to **Typed media v1**.
-2. Connect your frames and sound to **Distributed Collector**, and set `transfer_format` to `h264`. Start with a `transfer_quality` of `80`.
-3. Combine them into a video file after the Collector, as you would without Runpod.
+2. For audio alone, connect `audio` on **Distributed Collector**. For video, connect frames to `images` and optionally connect `audio`.
+3. For video, set `transfer_format` to `h264` and start with `transfer_quality` at `80`. Combine the frames and any audio on the master at the original frame rate.
 
-**Limits:** everything one job returns must fit in about 7 MB. In our tests, 5 seconds of 720p video took between 1 and 4 MB. Stereo sound adds about 0.35 MB per second. Files you send, such as a source video, have the same limit.
+**Inline limits:** allow about 7 MB of media in each direction. The complete request and the typed result each have a 10,000,000-byte limit including base64 and metadata. In our tests, 5 seconds of 720p video took between 1 and 4 MB. Stereo sound at 44.1 kHz adds about 0.35 MB per second. Compressed image results also have a separate 4 GiB limit on decoded frames per job.
 
 ## Large models
 

@@ -1,6 +1,6 @@
 # Build a Serverless endpoint
 
-Build a Runpod endpoint that has everything one image, video or audio workflow needs, then use it as a worker. It costs nothing until step 6, unless you add a network volume. There's no tunnel to set up, and the endpoint doesn't need Distributed installed.
+Build a Runpod endpoint that has everything one image, short video or audio workflow needs, then use it as a worker. It costs nothing until step 6, unless you add a network volume. There's no tunnel to set up, and the endpoint doesn't need Distributed installed.
 
 ## Check it will work
 
@@ -18,7 +18,7 @@ Runpod's [ComfyUI-to-API](https://docs.runpod.io/community-solutions/comfyui-to-
 
 Start from a workflow that already works on the user's computer.
 
-1. Put **Distributed Collector** where the finished images or frames come out, usually after VAE Decode. For sound, connect its `audio` input too. Run it once, then use **File > Export (API)**. Save it as `workflow_api.json` in a new, empty folder.
+1. Connect finished images or frames to `images` on **Distributed Collector**, usually after VAE Decode. For sound, connect `audio` instead or as well. Run it once, then use **File > Export (API)**. Save it as `workflow_api.json` in a new, empty folder.
 2. Copy [`scripts/check_workflow.py`](../scripts/check_workflow.py) into that folder and run it against the working ComfyUI:
 
    ```bash
@@ -173,8 +173,8 @@ It passes when the master's history has the expected result and the user is happ
 ## Video and audio
 
 1. In the worker's settings, set **Endpoint media profile** to **Typed media v1**. This works with the template, or with an image that includes the last step of the Dockerfile above.
-2. On **Distributed Collector**, set `transfer_format` to `h264` and start with a `transfer_quality` of `80`. The default sends every frame as a PNG, which is too large for almost any clip.
-3. After the Collector, combine the frames and sound into a file as usual, at the workflow's own frame rate.
+2. For audio only, connect `audio` on **Distributed Collector**. For video, connect frames to `images` and optionally connect `audio`. Set `transfer_format` to `h264` for video and start with a `transfer_quality` of `80`. The default sends every frame as a PNG, which is too large for almost any clip.
+3. For video, combine the frames and any sound after the Collector at the workflow’s own frame rate.
 
 Everything one job returns must fit in about 7 MB:
 

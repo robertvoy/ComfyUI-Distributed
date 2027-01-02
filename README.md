@@ -54,7 +54,7 @@ ComfyUI Distributed supports four types of workers:
 - **Local Workers** - Additional GPUs on the same machine (auto-configured on first launch)
 - **Remote Workers** - GPUs on other computers in your network
 - **Cloud Workers** - GPUs hosted on a cloud service like Runpod, with optional tunnels for returning results
-- **Serverless (Runpod)** - Queue-based endpoints for image, video and audio Collector jobs; no Distributed install or inbound tunnel on the endpoint. [Setup, endpoint contract, and preview limitations](/docs/serverless-workers.md).
+- **Serverless (Runpod)** - Run image, short video and audio workflows through Distributed Collector without installing Distributed on the endpoint or opening an inbound tunnel. [Setup and supported workflows](/docs/serverless-workers.md).
 
 > For detailed setup instructions, see the [setup guide](/docs/worker-setup-guides.md)
 
