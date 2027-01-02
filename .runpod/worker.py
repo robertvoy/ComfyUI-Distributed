@@ -21,6 +21,8 @@ COMFY = Path("/comfyui")
 PID_FILE = Path("/tmp/comfyui.pid")
 # Runpod's own execution timeout ends a job first.
 TIMEOUT_SECONDS = 24 * 60 * 60
+TOO_LARGE = ("The result is too large to send back. For video, set transfer_format to h264 on the Distributed Collector. "
+             "If it already is, use fewer frames, a smaller size or a lower transfer_quality.")
 _stopped = False
 
 
@@ -38,13 +40,14 @@ def failure_reason(error, previous_id):
     if getattr(error, "detail", ""):
         return f"ComfyUI rejected the workflow. {error.detail}"
     if "JSON limit" in str(error) or "JSON byte limit" in str(error):
-        return ("The result is too large to send back (about 7 MB). For video, set transfer_format to h264 on the "
-                "Distributed Collector, or use fewer frames, a smaller size or a lower transfer_quality.")
+        return TOO_LARGE
     prompt_id, entry = latest_history()
     if prompt_id and prompt_id != previous_id:
         for name, detail in (entry.get("status") or {}).get("messages", []):
             if name == "execution_error":
                 message = " ".join(str(detail.get("exception_message", "")).split())
+                if detail.get("node_type") == "MediaExportV1" and "limit" in message:
+                    return f"{TOO_LARGE} ({message})"
                 return f"{detail.get('node_type')} (node {detail.get('node_id')}) failed: {message}"[:1000]
     return f"{type(error).__name__}: {error}"[:1000]
 

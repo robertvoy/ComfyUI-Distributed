@@ -3,6 +3,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import time
 import urllib.error
 from pathlib import Path
 
@@ -59,15 +61,46 @@ def test_volume_models_are_downloaded_once_and_linked(worker):
         setup.download("vae/a.pt", "https://x.test/a", SHA)
     link = root / "comfyui/models/vae/a.pt"
     assert link.is_symlink() and link.read_bytes() == b"weights" and len(requests) == 1
-    setup.download("vae/a.pt", "https://x.test/newer", SHA)
-    assert len(requests) == 2
+    assert (root / "volume") in link.resolve().parents
+
+
+def test_a_changed_link_is_never_mistaken_for_the_old_model(worker):
+    root, requests = worker
+    (root / "volume").mkdir()
+    link = root / "comfyui/models/loras/a.pt"
+    setup.download("loras/a.pt", "https://x.test/download?id=AAA", None)
+    first = link.resolve()
+    setup.download("loras/a.pt", "https://x.test/download?id=BBB", None)
+    assert len(requests) == 2 and link.resolve() != first and first.is_file()
+
+
+def test_endpoints_sharing_a_volume_keep_their_own_models(worker, monkeypatch):
+    root, _ = worker
+    (root / "volume").mkdir()
+    setup.download("vae/a.pt", "https://x.test/a", SHA)
+    first = (root / "comfyui/models/vae/a.pt").resolve()
+    monkeypatch.setattr(setup, "COMFY", root / "second")
+    setup.download("vae/a.pt", "https://x.test/b", None)
+    assert (root / "second/models/vae/a.pt").resolve() != first
+    assert (root / "comfyui/models/vae/a.pt").resolve() == first
+
+
+def test_only_stopped_downloads_are_removed(worker):
+    root, _ = worker
+    folder = root / "volume/comfyui-distributed/models/key"
+    folder.mkdir(parents=True)
+    for name, age in (("old.partial", setup.STOPPED_AFTER_SECONDS + 60), ("live.partial", 0), ("model.pt", 10**6)):
+        (folder / name).write_bytes(b"x")
+        os.utime(folder / name, (time.time() - age,) * 2)
+    setup.remove_stopped_downloads()
+    assert {path.name for path in folder.iterdir()} == {"live.partial", "model.pt"}
 
 
 def test_a_bad_download_is_never_used(worker):
     root, _ = worker
     with pytest.raises(setup.SetupError, match="checksum"):
         setup.download("vae/a.pt", "https://x.test/a", "0" * 64)
-    assert list((root / "comfyui/models/vae").iterdir()) == []
+    assert not [path for path in (root / "comfyui").rglob("*") if path.is_file() or path.is_symlink()]
 
 
 def test_the_hugging_face_token_only_goes_to_hugging_face(worker, monkeypatch):
@@ -93,7 +126,7 @@ def test_hub_settings_match_the_handler():
     config = json.loads((_ROOT / "hub.json").read_text())["config"]
     keys = {item["key"] for item in config["env"]}
     source = (_ROOT / "handler.py").read_text()
-    assert all(f'"{key}"' in source for key in keys)
+    assert all(f'"{key}"' in source for key in keys - {"RUNPOD_INIT_TIMEOUT"})  # Runpod reads that one.
     assert f"git checkout -q {setup.DEFAULT_COMFYUI_VERSION} " in (_ROOT / "Dockerfile").read_text()
     for preset in config["presets"]:
         assert set(preset["defaults"]) <= keys

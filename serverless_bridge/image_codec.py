@@ -33,6 +33,8 @@ MAX_FRAMES = 240
 # Callers that pass ``max_decoded_bytes`` (Serverless Collector results) budget the
 # finished tensor and the few frames a decoder holds, not every frame at once.
 MAX_VIDEO_FRAMES = MAX_FRAMES * 4
+# AV1 adds hidden frames, about one for every two shown.
+MAX_CODED_VIDEO_FRAMES = MAX_VIDEO_FRAMES * 2
 _DECODER_FRAMES = 17  # A full 16-picture reference buffer plus the current frame.
 MAX_DIMENSION = 8192
 MAX_DESCRIPTOR_BYTES = 64 * 1024
@@ -107,7 +109,7 @@ def _shape_budget(shape, fmt, limit, itemsize=4, alpha_size=0, coded_frames=None
     # frames and multiple outputs from one packet. Reserve 16 bytes per pixel
     # for hostile high-bit-depth streams, not only our usual 8-bit RGB frames.
     native_count = max(count, coded_frames or count)
-    if native_count > MAX_FRAMES * 4:
+    if native_count > (MAX_CODED_VIDEO_FRAMES if streamed else MAX_FRAMES * 4):
         raise ValueError("IMAGE coded frame count exceeds limit")
     if streamed:
         # _decode_video yields each packet's frames before decoding the next one.
@@ -338,7 +340,7 @@ def encode_image(value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFA
     if fmt in _VIDEO_CODECS:
         parts = [_encode_video(frames(), fmt, quality, ph, pw, budget)]
         header = _video_header(parts[0], fmt, ph, pw, shape[0])
-        coded_frames = _coded_frame_bound(parts[0], fmt, header)
+        coded_frames = _coded_frame_bound(parts[0], fmt, header, MAX_CODED_VIDEO_FRAMES if streamed else MAX_FRAMES * 4)
         _shape_budget(shape, fmt, decoded_limit, itemsize, alpha_size, coded_frames,
                       _packet_frame_bound(parts[0], fmt, header) if streamed else None)
     else:
@@ -534,7 +536,7 @@ def _video_header(data, fmt, height, width, count):
     return bytes(data[cs:ce]), packets
 
 
-def _coded_frame_bound(data, fmt, header):
+def _coded_frame_bound(data, fmt, header, maximum=MAX_FRAMES * 4):
     """Conservative per-packet allocation bound before native decode.
 
     FFV1 has one picture per packet. Every AVC/HEVC picture needs at least one
@@ -588,7 +590,7 @@ def _coded_frame_bound(data, fmt, header):
                     raise ValueError("Truncated IMAGE AV1 OBU")
                 total += kind in (3, 6)
             start += length
-            if total > MAX_FRAMES * 4:
+            if total > maximum:
                 raise ValueError("IMAGE coded frame count exceeds limit")
     if total < len(packets):
         raise ValueError("IMAGE video has missing coded frames")
@@ -597,7 +599,7 @@ def _coded_frame_bound(data, fmt, header):
 
 def _packet_frame_bound(data, fmt, header):
     config, packets = header
-    return max(_coded_frame_bound(data, fmt, (config, [packet])) for packet in packets)
+    return max(_coded_frame_bound(data, fmt, (config, [packet]), MAX_CODED_VIDEO_FRAMES) for packet in packets)
 
 
 def _decode_video(data, fmt, height, width, count, header):
@@ -673,7 +675,8 @@ def decode_image(descriptor, payload, *, max_bytes=MAX_PAYLOAD_BYTES, max_decode
     try:
         if fmt in _VIDEO_CODECS:
             video_header = _video_header(parts[0], fmt, ph, pw, count)
-            coded_frames = _coded_frame_bound(parts[0], fmt, video_header)
+            coded_frames = _coded_frame_bound(parts[0], fmt, video_header,
+                                              MAX_CODED_VIDEO_FRAMES if streamed else MAX_FRAMES * 4)
             _shape_budget(shape, fmt, decoded_limit, itemsize, alpha_size, coded_frames,
                           _packet_frame_bound(parts[0], fmt, video_header) if streamed else None)
         else:

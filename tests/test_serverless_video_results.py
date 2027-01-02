@@ -57,6 +57,14 @@ def test_clip_longer_than_the_still_limit_round_trips_in_order():
     assert (result.mean(dim=(1, 2, 3)) - value.mean(dim=(1, 2, 3))).abs().max() < 0.03
 
 
+@pytest.mark.parametrize("fmt", ["h264", "av1"])
+def test_the_documented_length_works_in_every_kind_of_codec(fmt):
+    value = moving(images.MAX_VIDEO_FRAMES)
+    budget = {"max_decoded_bytes": images.MAX_DECODED_BYTES}
+    encoded = images.encode_image(value, transfer_format=fmt, **budget)
+    assert images.decode_image(*encoded, **budget).shape == value.shape
+
+
 def response(count):
     binding = {"binding_id": "b", "collector_id": "c", "job_id": "j", "participant_id": "p", "node_id": "n",
                "socket": "images", "kind": "IMAGE"}
@@ -131,6 +139,11 @@ def test_failures_say_what_to_fix(worker, monkeypatch):
         ["execution_error", {"node_type": "KSampler", "node_id": "3", "exception_message": "out of\nmemory"}]]}})])
     monkeypatch.setattr(worker, "latest_history", lambda: next(histories))
     assert run(worker, {"media": {}}, RuntimeError("failed"))["error"] == "KSampler (node 3) failed: out of memory"
+    histories = iter([("old", {}), ("new", {"status": {"messages": [
+        ["execution_error", {"node_type": "MediaExportV1", "node_id": "serverless:media:1",
+                             "exception_message": "Tensor payload exceeds byte limit"}]]}})])
+    error = run(worker, {"media": {}}, RuntimeError("failed"))["error"]
+    assert "fewer frames" in error and "serverless:media" not in error
 
 
 def test_an_unfinished_job_stops_the_worker(worker, monkeypatch):

@@ -14,8 +14,10 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -30,6 +32,8 @@ DEFAULT_COMFYUI_VERSION = "v0.50.0"
 REPOSITORY = Path(__file__).resolve().parents[1]
 HANDLER = Path("/handler.py")
 IMAGE_HANDLER = Path("/runpod_image_handler.py")
+# Connections time out after 60 seconds, so a download this quiet has stopped.
+STOPPED_AFTER_SECONDS = 10 * 60
 
 
 class SetupError(Exception):
@@ -130,18 +134,34 @@ class SameHostAuth(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+def model_store():
+    return VOLUME / "comfyui-distributed" / "models" if VOLUME.is_dir() else COMFY / "downloaded-models"
+
+
+def remove_stopped_downloads():
+    """Clear what stopped workers left behind. A live download keeps changing its file."""
+    for partial in model_store().glob("*/*.partial"):
+        try:
+            if time.time() - partial.stat().st_mtime > STOPPED_AFTER_SECONDS:
+                partial.unlink()
+        except OSError:
+            pass  # Another worker finished or removed it.
+
+
 def download(target, url, checksum):
-    """Fetch one model. A file only gets its real name once it is complete and checked."""
-    store = VOLUME / "comfyui-distributed" / "models" if VOLUME.is_dir() else COMFY / "models"
-    path, link = store / target, COMFY / "models" / target
-    source = path.with_name(path.name + ".source")
-    wanted = f"{url.partition('?')[0]} {checksum or ''}"
-    if path.is_file() and source.is_file() and source.read_text() == wanted:
+    """Fetch one model and link it into ComfyUI's models folder.
+
+    Files are stored by checksum, or by link if there is none, because a volume can serve
+    several endpoints. A file only gets its real name once it is complete and checked.
+    """
+    key = checksum or "link-" + hashlib.sha256(url.encode()).hexdigest()
+    path = model_store() / key / Path(target).name
+    if path.is_file():
         print(f"setup: {target} is already downloaded", flush=True)
     else:
         print(f"setup: Downloading {target}", flush=True)
         path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}.partial")
+        partial = path.with_name(f"{uuid.uuid4().hex}.partial")
         request = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-Distributed"})
         token = os.environ.get("HF_TOKEN", "").strip()
         if token and urlsplit(url).netloc == "huggingface.co":
@@ -160,7 +180,6 @@ def download(target, url, checksum):
             if checksum and digest.hexdigest() != checksum:
                 raise SetupError(f"{target} doesn't match its checksum")
             os.replace(partial, path)
-            source.write_text(wanted)
         except urllib.error.HTTPError as error:
             hint = " Check the link, or add HF_TOKEN if it's private or gated." if error.code in (401, 403, 404) else ""
             raise SetupError(f"Couldn't download {target}: HTTP {error.code}.{hint}") from None
@@ -168,11 +187,11 @@ def download(target, url, checksum):
             raise SetupError(f"Couldn't download {target}: {error.strerror or type(error).__name__}") from None
         finally:
             partial.unlink(missing_ok=True)
-    if path != link:
-        link.parent.mkdir(parents=True, exist_ok=True)
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        link.symlink_to(path)
+    link = COMFY / "models" / target
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(path)
 
 
 def install_media_support():
@@ -190,12 +209,15 @@ def prepare(settings):
     set_comfyui_version(settings.get("COMFYUI_VERSION", "").strip() or DEFAULT_COMFYUI_VERSION)
     for node in nodes:
         install_node(*node)
+    remove_stopped_downloads()
     for model in models:
         download(*model)
     install_media_support()
 
 
 def main():
+    # Let an unfinished download clean up when Runpod stops the worker.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         prepare(os.environ)
     except SetupError as error:

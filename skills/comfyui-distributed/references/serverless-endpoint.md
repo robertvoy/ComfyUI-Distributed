@@ -146,6 +146,7 @@ Show the user the settings, the **Serverless** price for that GPU group on [Runp
 | Max workers | `1` until the test passes |
 | Idle timeout | 5 seconds |
 | Execution timeout | Longer than the slowest expected job, including loading the model |
+| Initialization timeout | `1800` seconds with the template. Runpod's default is 420, and it stops and replaces a worker that isn't ready in time, **charging for each attempt**. Allow more for over about 30 GB of models. In Runpod's API it's `workers.initTimeout`. |
 | CUDA versions | 12.8 and newer |
 | Network volume | Only if you chose one |
 
@@ -153,7 +154,7 @@ Use the [Runpod console](https://get.runpod.io/comfyui-distributed-serverless), 
 
 ## 6. Connect it and run one job
 
-1. In the Distributed panel, add a **Serverless (Runpod)** worker with the endpoint ID. Keep **Images per run** at `1`. For video or audio, set up [these options](#video-and-audio) too.
+1. In the Distributed panel, add a **Serverless (Runpod)** worker with the endpoint ID. Keep **Images per run** at `1`. **Timeout** includes waiting for a GPU and setup, so raise it above 1800 for large downloads. For video or audio, set up [these options](#video-and-audio) too.
 2. Ask the **user** to enter the API key in the panel. Suggest a key limited to this endpoint.
 3. Approve it in the master's `workers.json`, [as for other workers](connect-workers.md#approve-it). It doesn't need a callback:
 
@@ -200,6 +201,7 @@ Read the job's error and the worker's log in the Runpod console before changing 
 | `The result is too large to send back` | See [Video and audio](#video-and-audio). |
 | An image finishes but is missing or too large | Large PNGs can exceed Runpod's response limit. Try a smaller image, or set up the S3 option in [Runpod's worker settings](https://github.com/runpod-workers/worker-comfyui/blob/main/docs/configuration.md). |
 | `ComfyUI media directories are unavailable` | On Distributed 1.8.1 or earlier, the master has no `output` folder yet. Create it, or update. Nothing was sent to Runpod. |
+| Workers keep starting but the job stays queued | Setup is taking longer than the Initialization timeout. Turn the worker off, cancel the job, then raise the timeout or use a network volume. |
 | Still queued | The image is downloading, or the worker is **throttled** because no GPU of that type is free. Wait, or offer to add another GPU group and explain its price. |
 
 ## Finish

@@ -72,6 +72,18 @@
           "default": "",
           "advanced": true
         }
+      },
+      {
+        "key": "RUNPOD_INIT_TIMEOUT",
+        "input": {
+          "name": "Setup time limit (seconds)",
+          "type": "number",
+          "description": "How long installs and downloads may take before Runpod stops the worker. Raise it for more than about 30 GB of models.",
+          "min": 420,
+          "max": 14400,
+          "default": 1800,
+          "advanced": true
+        }
       }
     ]
   }
