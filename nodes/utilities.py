@@ -128,7 +128,7 @@ class DistributedValue:
         """Best-effort coercion with graceful fallback to original value."""
         try:
             return DistributedValue._coerce(value, value_type)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return value
 
     def distribute(self, default_value, worker_values="{}", is_worker=False, worker_id=""):
@@ -157,11 +157,11 @@ class DistributedValue:
                 idx = int(worker_id)
             key = str(idx + 1)  # worker_0 → key "1" (1-indexed)
             raw = values.get(key, "")
-            if raw:
+            if raw is not None and raw != "" and not isinstance(raw, (list, dict)):
                 coerced = self._coerce(raw, value_type)
                 debug_log(f"DistributedValue - Worker {idx}: returning '{coerced}'")
                 return (coerced,)
-        except (ValueError, IndexError) as e:
+        except (ValueError, IndexError, OverflowError) as e:
             debug_log(f"DistributedValue - Error: {e}")
         debug_log(f"DistributedValue - Worker fallback: returning default '{coerced_default}'")
         return (coerced_default,)
