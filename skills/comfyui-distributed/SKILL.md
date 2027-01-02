@@ -1,10 +1,10 @@
 ---
 name: comfyui-distributed
-description: Use when installing ComfyUI-Distributed, connecting local, remote or cloud GPU workers, or finding out why a worker is offline, unapproved or not returning images.
+description: Use when installing ComfyUI-Distributed, connecting local, remote or cloud GPU workers, building a Runpod Serverless endpoint for a ComfyUI workflow, or finding out why a worker is offline, unapproved or not returning images.
 license: Apache-2.0
 metadata:
   hermes:
-    tags: [comfyui, gpu, distributed, workers]
+    tags: [comfyui, gpu, distributed, workers, runpod, serverless]
 ---
 
 # ComfyUI-Distributed
@@ -20,12 +20,13 @@ Read only the guide you need:
 | Install or update the extension | [references/install.md](references/install.md) |
 | Add and test a local, remote or cloud worker | [references/connect-workers.md](references/connect-workers.md) |
 | A worker is offline, unapproved, idle or its images never arrive | [references/diagnose.md](references/diagnose.md) |
+| Build a Runpod Serverless endpoint for an image workflow | [references/serverless-endpoint.md](references/serverless-endpoint.md) |
 
-Runpod Serverless uses an endpoint, not a worker you connect to. Follow `docs/serverless-workers.md` instead.
+To connect a Runpod Serverless endpoint that already works, follow `docs/serverless-workers.md`.
 
-**Finding files:** `references/` is next to this file. `docs/` and `workflows/` are in the extension's folder, usually `custom_nodes/ComfyUI-Distributed`. If you opened this file from a URL, or a file isn't there, add its path to one of these:
+**Finding files:** `references/` and `scripts/` are next to this file. `docs/` and `workflows/` are in the extension's folder, usually `custom_nodes/ComfyUI-Distributed`. If you opened this file from a URL, or a file isn't there, add its path to one of these:
 
-- `references/`: `https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/main/skills/comfyui-distributed/`
+- `references/` and `scripts/`: `https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/main/skills/comfyui-distributed/`
 - `docs/` and `workflows/`: `https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/main/`
 
 ## Is it the right tool?
@@ -57,6 +58,7 @@ Get a clear yes before you:
 - change a firewall, `--listen` address or port, or open a tunnel
 - download models, or install other custom nodes
 - start, change or delete anything that costs money, or set `paid: true`
+- create a repository, or upload an image, workflow or model
 
 Approval for one of these doesn't cover the others.
 

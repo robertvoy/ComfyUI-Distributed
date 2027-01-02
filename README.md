@@ -102,7 +102,7 @@ Ask me before you restart ComfyUI, change worker permissions, open a tunnel or p
 
 To set up a worker on another computer, your agent needs access to that computer too, or it can give you the steps to run there.
 
-Already installed? The [same guide](/skills/comfyui-distributed/SKILL.md) helps an agent fix a worker that's offline or not returning images. To add it to Hermes as a skill:
+Already installed? The [same guide](/skills/comfyui-distributed/SKILL.md) helps an agent fix a worker that's offline or not returning images. It can also build a Runpod Serverless endpoint for one of your image workflows. To add it to Hermes as a skill:
 
 ```bash
 hermes skills install robertvoy/ComfyUI-Distributed/skills/comfyui-distributed

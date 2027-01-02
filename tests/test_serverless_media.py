@@ -239,6 +239,19 @@ class ServerlessMediaInputTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(media.ServerlessMediaError):
             await media.prepare_images(workflow)
 
+    async def test_new_install_without_an_output_folder_can_send_images(self):
+        payload = png_bytes()
+        (self.paths.input / "cat.png").write_bytes(payload)
+        self.paths.output.rmdir()
+        workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": "cat.png"}}}
+        packed = await media.prepare_images(workflow)
+        self.assertEqual(base64.b64decode(packed[0]["image"]), payload)
+
+        (self.paths.output.parent / "outside.png").write_bytes(payload)
+        workflow = {"1": {"class_type": "LoadImage", "inputs": {"image": str(self.paths.output.parent / "outside.png")}}}
+        with self.assertRaisesRegex(media.ServerlessMediaError, "outside"):
+            await media.prepare_images(workflow)
+
     async def test_reports_unavailable_media_directories(self):
         (self.paths.input / "cat.png").write_bytes(png_bytes())
         del self.folder_paths.get_temp_directory

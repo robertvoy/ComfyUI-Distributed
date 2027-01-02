@@ -65,15 +65,13 @@ class ResolvedMediaRootsTests(unittest.TestCase):
         with self.assertRaises(MediaRootsUnavailable):
             resolved_media_roots(incomplete)
 
-    def test_strict_requires_the_media_root_to_exist(self):
+    def test_a_media_root_may_not_exist_yet(self):
         missing = type("Missing", (), {
             "get_input_directory": staticmethod(self.paths.get_input_directory),
             "get_output_directory": staticmethod(self.paths.get_output_directory),
             "get_temp_directory": staticmethod(lambda: str(self.root / "absent")),
         })()
-        self.assertIn("temp", resolved_media_roots(missing, strict=False))
-        with self.assertRaises(MediaRootsUnavailable):
-            resolved_media_roots(missing, strict=True)
+        self.assertEqual(resolved_media_roots(missing)["temp"], os.path.realpath(self.root / "absent"))
 
 
 class ResolveAnnotatedMediaPathTests(unittest.TestCase):
