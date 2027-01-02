@@ -1,15 +1,17 @@
 # Build a Serverless endpoint
 
-Build a Runpod endpoint that has everything one image workflow needs, then use it as a worker. It costs nothing until step 5. There's no tunnel to set up, and the endpoint doesn't need Distributed installed.
+Build a Runpod endpoint that has everything one image workflow needs, then use it as a worker. It costs nothing until step 6, unless you add a network volume. There's no tunnel to set up, and the endpoint doesn't need Distributed installed.
 
 ## Check it will work
 
 - **The master runs on Linux or macOS.** Windows can't store the Runpod key.
 - **The workflow returns images through Distributed Collector.** Audio needs a different setup, covered in `docs/serverless-media.md`. Ultimate SD Upscale Distributed and the batch dividers aren't supported.
 - **Any input files are images** in Load Image nodes. Together with the workflow they must fit in a 10 MB request, which is about 7 MB of images.
-- **The user has a Runpod account.** They should handle sign-in, billing and keys themselves. If they don't have one, give them [this sign-up link](https://get.runpod.io/0bw29uf3ug0p) and say it's a partner link that supports ComfyUI-Distributed. Don't suggest a new account to someone who already has one.
+- **The user has a Runpod account.** They should handle sign-in, billing and keys themselves. If they don't have one, give them [this sign-up link](https://get.runpod.io/0bw29uf3ug0p). Don't suggest a new account to someone who already has one.
 
-Runpod's [ComfyUI-to-API](https://docs.runpod.io/community-solutions/comfyui-to-api/overview) can also draft a Dockerfile. If the user starts with that, still do steps 1 to 3. It can't see which versions they have installed.
+The `get.runpod.io` links in this guide are partner links that support ComfyUI-Distributed. Tell the user that when you share one.
+
+Runpod's [ComfyUI-to-API](https://docs.runpod.io/community-solutions/comfyui-to-api/overview) can also draft a Dockerfile. If the user starts with that, still do steps 1, 3 and 4. It can't see which versions they have installed.
 
 ## 1. List what the workflow needs
 
@@ -37,7 +39,33 @@ Find a download for each model with the **same checksum**. Hugging Face shows th
 
 The checker can't see files a custom node downloads while it runs. Check the pack's README for those.
 
-## 2. Choose where models go
+## 2. Choose the template or your own image
+
+| Route | Use it when |
+| --- | --- |
+| **Ready-made template** (simplest) | The user wants to try an endpoint without Docker. It installs the custom nodes each time a worker starts, and that time is billed. |
+| **Your own image** | The endpoint will be used often, or a custom node needs system packages. Everything is already installed, so workers start faster. Skip to [step 3](#3-choose-where-models-go). |
+
+### Use the template
+
+Nothing to build: it runs on Runpod's public ComfyUI image. [Its README](https://github.com/robertvoy/ComfyUI-Distributed/blob/main/.runpod/README.md) explains the settings.
+
+1. Turn the list from step 1 into `CUSTOM_NODES`, `MODELS` and `COMFYUI_VERSION`. Use full commits, and include the checksums.
+2. Get the newest commit with `git ls-remote https://github.com/robertvoy/ComfyUI-Distributed main`. Put it in place of `COMMIT` in the start command below, so the setup can't change later.
+3. Use these container settings when you [create the endpoint](#5-create-the-endpoint):
+
+   | Setting | Value |
+   | --- | --- |
+   | Container image | `runpod/worker-comfyui:5.10.0-base` |
+   | Start command | `bash -c "wget -qO /setup.py https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/COMMIT/.runpod/handler.py && exec python -u /setup.py"` |
+   | Container disk | Room for the models plus 20 GB. With a network volume, 20 GB. |
+   | Environment | `CUSTOM_NODES`, `MODELS` and `COMFYUI_VERSION`. The user adds `HF_TOKEN` themselves, as a Runpod secret, if a model needs it. |
+
+4. For more than a few GB of models, attach a network volume. Otherwise every new worker downloads them again, and that time is billed.
+
+The template can't check the workflow before the first paid job, so make sure the checker in step 1 reported nothing missing. Then go to [step 5](#5-create-the-endpoint).
+
+## 3. Choose where models go
 
 | Option | Use it when |
 | --- | --- |
@@ -48,7 +76,7 @@ On a volume, put files under `models/` in these folders: `checkpoints`, `clip`, 
 
 **Never put a token in the Dockerfile**, including `ARG` and `ENV`. It can be read from the finished image.
 
-## 3. Build it
+## 4. Build it
 
 Use Runpod's ComfyUI image, which already includes the part that receives jobs. Pick the newest plain `<version>-base` tag that's [on Docker Hub](https://hub.docker.com/r/runpod/worker-comfyui/tags). A GitHub release doesn't always have a matching image.
 
@@ -96,9 +124,9 @@ Commit only the `Dockerfile`, `check_workflow.py` and `workflow_api.json`. Ask b
 
 The build is ready when the last step prints `OK`. This proves the nodes and files are there. It doesn't prove the model fits on the GPU or that the picture looks right.
 
-## 4. Create the endpoint
+## 5. Create the endpoint
 
-Show the user the settings, the **Serverless** price for that GPU group on [Runpod's pricing page](https://www.runpod.io/pricing) and an estimate. [Billing runs from when a worker starts until it stops](https://docs.runpod.io/serverless/pricing), so include starting ComfyUI, loading the model, making the image and the idle timeout. Downloading the image to Runpod's machine normally isn't billed, but it can make the first job wait. Get a yes before creating it.
+Show the user the settings, the **Serverless** price for that GPU group on [Runpod's pricing page](https://get.runpod.io/comfyui-distributed-pricing) and an estimate. [Billing runs from when a worker starts until it stops](https://docs.runpod.io/serverless/pricing), so include starting ComfyUI, loading the model, making the image and the idle timeout. Downloading the image to Runpod's machine normally isn't billed, but it can make the first job wait. Get a yes before creating it.
 
 | Setting | Start with |
 | --- | --- |
@@ -109,11 +137,11 @@ Show the user the settings, the **Serverless** price for that GPU group on [Runp
 | Idle timeout | 5 seconds |
 | Execution timeout | Longer than the slowest expected job, including loading the model |
 | CUDA versions | 12.8 and newer |
-| Network volume | Only if step 2 uses one |
+| Network volume | Only if you chose one |
 
-Use the Runpod console, or Runpod tools the user has already connected. Write down the endpoint ID.
+Use the [Runpod console](https://get.runpod.io/comfyui-distributed-serverless), or Runpod tools the user has already connected. Write down the endpoint ID.
 
-## 5. Connect it and make one image
+## 6. Connect it and make one image
 
 1. In the Distributed panel, add a **Serverless (Runpod)** worker with the endpoint ID. Keep **Images per run** at `1` and the default media profile.
 2. Ask the **user** to enter the API key in the panel. Suggest a key limited to this endpoint.
@@ -137,8 +165,9 @@ Read the job's error and the worker's log in the Runpod console before changing 
 
 | Error | Likely cause |
 | --- | --- |
+| `Worker setup failed` | A template setting is wrong. The message names it. Fix it in the endpoint's settings and send the job again. |
 | `Value not in list`, `not found` or a missing node | The workflow changed after the build. Export it again, rebuild and check. |
-| `ModuleNotFoundError` while a node runs | Its requirements went into the wrong Python environment. Check step 3. |
+| `ModuleNotFoundError` while a node runs | Its requirements went into the wrong Python environment. Check step 4. |
 | `ComfyUI server (127.0.0.1:8188) not reachable` | ComfyUI crashed while starting. The cause is earlier in the worker's log. |
 | `GPU is not available` or `no kernel image is available` | The GPU or its driver doesn't suit the image. Check the CUDA setting. |
 | Out of memory | Choose a GPU with more memory |

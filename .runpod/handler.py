@@ -1,0 +1,203 @@
+"""Prepare a Runpod worker for one ComfyUI workflow, then start Runpod's ComfyUI handler.
+
+What to install comes only from the endpoint's own settings, never from a job:
+
+  CUSTOM_NODES     https://github.com/OWNER/PACK@COMMIT, separated by spaces
+  MODELS           FOLDER/FILE=https://...#sha256=CHECKSUM, separated by spaces (checksum optional)
+  COMFYUI_VERSION  for example v0.50.0; leave empty to use the version in the image
+  HF_TOKEN         only for private or gated Hugging Face models
+
+With a network volume, models are downloaded once and kept there. If setup fails, every
+job returns the reason, so the worker doesn't keep restarting and adding to the bill.
+"""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+COMFY = Path("/comfyui")
+VOLUME = Path("/runpod-volume")
+START = "/start.sh"
+
+
+class SetupError(Exception):
+    """A problem the endpoint's owner can fix. The message is safe to return to a job."""
+
+
+def parse_nodes(text):
+    """Return [(name, url, ref)]."""
+    nodes = []
+    for item in text.split():
+        match = re.fullmatch(r"(https://github\.com/[\w.-]+/([\w.-]+?)(?:\.git)?)@([\w./-]+)", item)
+        if not match or match[2] in {".", ".."} or match[3].startswith("-"):
+            raise SetupError(f"CUSTOM_NODES: '{item}' should look like https://github.com/OWNER/PACK@COMMIT")
+        nodes.append((match[2], match[1], match[3]))
+    return nodes
+
+
+def parse_models(text):
+    """Return [(path inside models/, url, sha256 or None)]."""
+    models = []
+    for item in text.split():
+        target, _, source = item.partition("=")
+        target = unquote(target)
+        url, _, checksum = source.partition("#sha256=")
+        parts = target.split("/")
+        if len(parts) < 2 or any(part in {"", ".", ".."} for part in parts) or "\\" in target:
+            raise SetupError(f"MODELS: '{target}' should be FOLDER/FILE, such as checkpoints/model.safetensors")
+        if urlsplit(url).scheme != "https":
+            raise SetupError(f"MODELS: {target} needs an https:// link")
+        if checksum and not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
+            raise SetupError(f"MODELS: the checksum for {target} should be 64 characters")
+        models.append((target, url, checksum.lower() or None))
+    return models
+
+
+def run(what, *command, cwd=None):
+    print(f"setup: {what}", flush=True)
+    result = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if result.returncode:
+        print(result.stdout, flush=True)
+        raise SetupError(f"{what} failed: {' '.join(result.stdout.split())[-600:]}")
+
+
+def install_requirements(what, folder):
+    """Install into ComfyUI's Python, without letting a pack replace the image's PyTorch."""
+    requirements = folder / "requirements.txt"
+    if not requirements.is_file():
+        return
+    from importlib.metadata import PackageNotFoundError, version
+    pins = []
+    for name in ("torch", "torchvision", "torchaudio"):
+        try:
+            pins.append(f"{name}=={version(name)}")
+        except PackageNotFoundError:
+            pass
+    constraints = Path("/tmp/setup-constraints.txt")
+    constraints.write_text("\n".join(pins) + "\n")
+    run(f"Installing requirements for {what}", "uv", "pip", "install", "--python", sys.executable,
+        "--constraint", str(constraints), "-r", str(requirements))
+
+
+def checkout(folder, url, ref):
+    run(f"Downloading {folder.name} at {ref}", "git", "-C", str(folder), "fetch", "-q", "--depth", "1", url, ref)
+    run(f"Opening {folder.name}", "git", "-C", str(folder), "checkout", "-q", "--force", "FETCH_HEAD")
+
+
+def set_comfyui_version(version):
+    if not version:
+        return
+    if not re.fullmatch(r"v?\d+\.\d+\.\d+", version):
+        raise SetupError("COMFYUI_VERSION should look like v0.50.0")
+    version = "v" + version.lstrip("v")
+    if f'"{version[1:]}"' in (COMFY / "comfyui_version.py").read_text():
+        return
+    checkout(COMFY, "https://github.com/Comfy-Org/ComfyUI.git", f"refs/tags/{version}")
+    install_requirements("ComfyUI", COMFY)
+
+
+def install_node(name, url, ref):
+    folder = COMFY / "custom_nodes" / name
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    run(f"Preparing {name}", "git", "init", "-q", str(folder))
+    checkout(folder, url, ref)
+    if (folder / ".gitmodules").is_file():
+        run(f"Downloading {name} submodules", "git", "-C", str(folder), "submodule", "update", "-q", "--init",
+            "--recursive", "--depth", "1")
+    install_requirements(name, folder)
+    if (folder / "install.py").is_file():
+        run(f"Running {name}'s install.py", sys.executable, "install.py", cwd=folder)
+
+
+class SameHostAuth(urllib.request.HTTPRedirectHandler):
+    """Never forward the Hugging Face token to another host, such as its download CDN."""
+
+    def redirect_request(self, request, *args):
+        redirected = super().redirect_request(request, *args)
+        if redirected and urlsplit(redirected.full_url).netloc != urlsplit(request.full_url).netloc:
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+def download(target, url, checksum):
+    """Fetch one model. A file only gets its real name once it is complete and checked."""
+    store = VOLUME / "comfyui-distributed" / "models" if VOLUME.is_dir() else COMFY / "models"
+    path, link = store / target, COMFY / "models" / target
+    source = path.with_name(path.name + ".source")
+    wanted = f"{url.partition('?')[0]} {checksum or ''}"
+    if path.is_file() and source.is_file() and source.read_text() == wanted:
+        print(f"setup: {target} is already downloaded", flush=True)
+    else:
+        print(f"setup: Downloading {target}", flush=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f"{path.name}.{uuid.uuid4().hex}.partial")
+        request = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-Distributed"})
+        token = os.environ.get("HF_TOKEN", "").strip()
+        if token and urlsplit(url).netloc == "huggingface.co":
+            request.add_header("Authorization", f"Bearer {token}")
+        digest = hashlib.sha256()
+        try:
+            with urllib.request.build_opener(SameHostAuth).open(request, timeout=60) as response:
+                expected, size = response.headers.get("Content-Length"), 0
+                with partial.open("wb") as file:
+                    while chunk := response.read(8 << 20):
+                        file.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+            if expected and size != int(expected):
+                raise SetupError(f"The download of {target} was cut short")
+            if checksum and digest.hexdigest() != checksum:
+                raise SetupError(f"{target} doesn't match its checksum")
+            os.replace(partial, path)
+            source.write_text(wanted)
+        except urllib.error.HTTPError as error:
+            hint = " Check the link, or add HF_TOKEN if it's private or gated." if error.code in (401, 403, 404) else ""
+            raise SetupError(f"Couldn't download {target}: HTTP {error.code}.{hint}") from None
+        except OSError as error:
+            raise SetupError(f"Couldn't download {target}: {error.strerror or type(error).__name__}") from None
+        finally:
+            partial.unlink(missing_ok=True)
+    if path != link:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(path)
+
+
+def prepare(settings):
+    # Check every setting first, so a typo fails before any download.
+    nodes = parse_nodes(settings.get("CUSTOM_NODES", ""))
+    models = parse_models(settings.get("MODELS", ""))
+    set_comfyui_version(settings.get("COMFYUI_VERSION", "").strip())
+    for node in nodes:
+        install_node(*node)
+    for model in models:
+        download(*model)
+
+
+def main():
+    try:
+        prepare(os.environ)
+    except SetupError as error:
+        message = f"Worker setup failed. {error}"
+    except Exception as error:  # Still answer jobs instead of restarting forever.
+        message = f"Worker setup failed unexpectedly ({type(error).__name__}). See the worker's log."
+        print(f"setup: {error!r}", flush=True)
+    else:
+        print("setup: Ready", flush=True)
+        os.execv(START, [START])
+    print(f"setup: {message}", flush=True)
+    import runpod
+    runpod.serverless.start({"handler": lambda job: {"error": message, "refresh_worker": True}})
+
+
+if __name__ == "__main__":
+    main()

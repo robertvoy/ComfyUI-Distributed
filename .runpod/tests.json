@@ -1,0 +1,43 @@
+{
+  "tests": [
+    {
+      "name": "returns_an_image",
+      "input": {
+        "workflow": {
+          "1": {
+            "class_type": "EmptyImage",
+            "inputs": {
+              "width": 64,
+              "height": 64,
+              "batch_size": 1,
+              "color": 3368652
+            }
+          },
+          "2": {
+            "class_type": "SaveImage",
+            "inputs": {
+              "images": [
+                "1",
+                0
+              ],
+              "filename_prefix": "test"
+            }
+          }
+        }
+      },
+      "timeout": 300000
+    }
+  ],
+  "config": {
+    "gpuTypeId": "NVIDIA GeForce RTX 4090",
+    "gpuCount": 1,
+    "env": [],
+    "allowedCudaVersions": [
+      "12.8",
+      "12.9",
+      "13.0",
+      "13.1",
+      "13.2"
+    ]
+  }
+}

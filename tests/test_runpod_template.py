@@ -1,0 +1,101 @@
+"""The Runpod Hub template in .runpod/."""
+import hashlib
+import importlib.util
+import io
+import json
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[1] / ".runpod"
+_spec = importlib.util.spec_from_file_location("runpod_template_handler", _ROOT / "handler.py")
+setup = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(setup)
+
+SHA = hashlib.sha256(b"weights").hexdigest()
+
+
+def test_nodes_need_a_github_address_and_a_version():
+    assert setup.parse_nodes(" https://github.com/a/Pack.git@abc123\nhttps://github.com/b/Two@v1.0 ") == [
+        ("Pack", "https://github.com/a/Pack.git", "abc123"), ("Two", "https://github.com/b/Two", "v1.0")]
+    for bad in ("https://github.com/a/Pack", "https://example.com/a/Pack@v1", "https://github.com/a/..@v1",
+                "https://github.com/a/Pack@--upload-pack=x", "Pack@v1"):
+        with pytest.raises(setup.SetupError, match="CUSTOM_NODES"):
+            setup.parse_nodes(bad)
+
+
+def test_models_stay_inside_the_models_folder():
+    assert setup.parse_models(f"loras/My%20LoRA.safetensors=https://x.test/a?b=c#sha256={SHA.upper()}") == [
+        ("loras/My LoRA.safetensors", "https://x.test/a?b=c", SHA)]
+    for bad in ("model.safetensors=https://x.test/a", "../a/b=https://x.test/a", "/a/b=https://x.test/a",
+                "a/%2e%2e/b=https://x.test/a", "a/b=http://x.test/a", "a/b", "a/b=https://x.test/a#sha256=123"):
+        with pytest.raises(setup.SetupError, match="MODELS"):
+            setup.parse_models(bad)
+
+
+@pytest.fixture
+def worker(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "COMFY", tmp_path / "comfyui")
+    monkeypatch.setattr(setup, "VOLUME", tmp_path / "volume")
+    requests = []
+
+    class Response(io.BytesIO):
+        headers = {"Content-Length": "7"}
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request)
+            return Response(b"weights")
+
+    monkeypatch.setattr(setup.urllib.request, "build_opener", lambda *_: Opener())
+    return tmp_path, requests
+
+
+def test_volume_models_are_downloaded_once_and_linked(worker):
+    root, requests = worker
+    (root / "volume").mkdir()
+    for _ in range(2):
+        setup.download("vae/a.pt", "https://x.test/a", SHA)
+    link = root / "comfyui/models/vae/a.pt"
+    assert link.is_symlink() and link.read_bytes() == b"weights" and len(requests) == 1
+    setup.download("vae/a.pt", "https://x.test/newer", SHA)
+    assert len(requests) == 2
+
+
+def test_a_bad_download_is_never_used(worker):
+    root, _ = worker
+    with pytest.raises(setup.SetupError, match="checksum"):
+        setup.download("vae/a.pt", "https://x.test/a", "0" * 64)
+    assert list((root / "comfyui/models/vae").iterdir()) == []
+
+
+def test_the_hugging_face_token_only_goes_to_hugging_face(worker, monkeypatch):
+    _, requests = worker
+    monkeypatch.setenv("HF_TOKEN", "secret")
+    setup.download("vae/a.pt", "https://huggingface.co/a", None)
+    setup.download("vae/b.pt", "https://huggingface.co.evil.test/b", None)
+    assert [request.get_header("Authorization") for request in requests] == ["Bearer secret", None]
+    moved = setup.SameHostAuth().redirect_request(requests[0], None, 302, "Found", {}, "https://cdn.test/a")
+    assert moved.get_header("Authorization") is None
+
+
+def test_download_errors_do_not_reveal_the_link(worker, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise urllib.error.HTTPError("https://x.test/a?token=secret", 403, "no", {}, None)
+    monkeypatch.setattr(setup.urllib.request, "build_opener", lambda *_: type("O", (), {"open": fail})())
+    with pytest.raises(setup.SetupError) as error:
+        setup.download("vae/a.pt", "https://x.test/a?token=secret", None)
+    assert "HTTP 403" in str(error.value) and "secret" not in str(error.value)
+
+
+def test_hub_settings_match_the_handler():
+    config = json.loads((_ROOT / "hub.json").read_text())["config"]
+    keys = {item["key"] for item in config["env"]}
+    source = (_ROOT / "handler.py").read_text()
+    assert all(f'"{key}"' in source for key in keys)
+    for preset in config["presets"]:
+        assert set(preset["defaults"]) <= keys
+        assert setup.parse_models(preset["defaults"]["MODELS"])[0][2]
+        setup.parse_nodes(preset["defaults"]["CUSTOM_NODES"])
+    assert json.loads((_ROOT / "tests.json").read_text())["tests"]
