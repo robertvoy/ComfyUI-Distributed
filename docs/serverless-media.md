@@ -187,5 +187,6 @@ the request or turn every handler exception into a safely reusable terminal
 provider job. Master-side provider status/reconciliation alone is not proof
 that a surviving local Comfy process or callback has stopped.
 
-These docs describe the implementation, not a test result or live Runpod/provider
-or GPU end-to-end validation.
+**Tested on Runpod:** with the ready-made template, a 49-frame 832×480 clip and its
+soundtrack were generated on a Runpod GPU and collected by the master. The cancellation
+and uncertainty behaviour above is covered by automated tests, not a live run.

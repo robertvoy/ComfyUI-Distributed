@@ -282,5 +282,6 @@ unidentifiable files are not claimed; directories and all unidentified leftovers
 remain lifecycle-owned. This is not a temp-directory sweep. Independently decoded
 VIDEO objects do not depend on either staging or exporter files.
 
-This guide describes the source contract, not a test result. No live provider/GPU
-validation is claimed, and this directory is not a turnkey provider deployment.
+This guide describes the source contract. The ready-made Runpod template has returned
+video frames and audio from a real GPU through this bridge; this directory on its own is
+not a turnkey provider deployment.
