@@ -68,7 +68,7 @@
         "input": {
           "name": "ComfyUI version",
           "type": "string",
-          "description": "For example v0.50.0. Leave empty to use the version in the image.",
+          "description": "Match your own ComfyUI. Leave empty for v0.50.0.",
           "default": "",
           "advanced": true
         }

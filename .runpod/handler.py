@@ -4,7 +4,7 @@ What to install comes only from the endpoint's own settings, never from a job:
 
   CUSTOM_NODES     https://github.com/OWNER/PACK@COMMIT, separated by spaces
   MODELS           FOLDER/FILE=https://...#sha256=CHECKSUM, separated by spaces (checksum optional)
-  COMFYUI_VERSION  for example v0.50.0; leave empty to use the version in the image
+  COMFYUI_VERSION  match your own ComfyUI, for example v0.50.0 (the default)
   HF_TOKEN         only for private or gated Hugging Face models
 
 With a network volume, models are downloaded once and kept there. If setup fails, every
@@ -25,6 +25,8 @@ from urllib.parse import unquote, urlsplit
 COMFY = Path("/comfyui")
 VOLUME = Path("/runpod-volume")
 START = "/start.sh"
+# The version in the Dockerfile. Runpod's base image has an older one that can't receive videos.
+DEFAULT_COMFYUI_VERSION = "v0.50.0"
 REPOSITORY = Path(__file__).resolve().parents[1]
 HANDLER = Path("/handler.py")
 IMAGE_HANDLER = Path("/runpod_image_handler.py")
@@ -95,8 +97,6 @@ def checkout(folder, url, ref):
 
 
 def set_comfyui_version(version):
-    if not version:
-        return
     if not re.fullmatch(r"v?\d+\.\d+\.\d+", version):
         raise SetupError("COMFYUI_VERSION should look like v0.50.0")
     version = "v" + version.lstrip("v")
@@ -187,7 +187,7 @@ def prepare(settings):
     # Check every setting first, so a typo fails before any download.
     nodes = parse_nodes(settings.get("CUSTOM_NODES", ""))
     models = parse_models(settings.get("MODELS", ""))
-    set_comfyui_version(settings.get("COMFYUI_VERSION", "").strip())
+    set_comfyui_version(settings.get("COMFYUI_VERSION", "").strip() or DEFAULT_COMFYUI_VERSION)
     for node in nodes:
         install_node(*node)
     for model in models:

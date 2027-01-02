@@ -11,7 +11,7 @@ Made for [ComfyUI-Distributed](https://github.com/robertvoy/ComfyUI-Distributed)
 | `CUSTOM_NODES` | `https://github.com/OWNER/PACK@COMMIT`, separated by spaces. Use the full commit or a tag. |
 | `MODELS` | `FOLDER/FILE=https://link#sha256=CHECKSUM`, separated by spaces. The folder is the one inside ComfyUI's `models`. The checksum is optional but recommended. |
 | `HF_TOKEN` | Only for private or gated Hugging Face models. Store it as a [Runpod secret](https://docs.runpod.io/pods/templates/secrets). |
-| `COMFYUI_VERSION` | Match your own ComfyUI, for example `v0.50.0`. Leave empty to use the version in the image. |
+| `COMFYUI_VERSION` | Match your own ComfyUI, for example `v0.50.0`, which is the default. Older versions may not accept a video as input. |
 
 Example:
 

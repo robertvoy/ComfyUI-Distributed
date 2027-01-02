@@ -94,6 +94,7 @@ def test_hub_settings_match_the_handler():
     keys = {item["key"] for item in config["env"]}
     source = (_ROOT / "handler.py").read_text()
     assert all(f'"{key}"' in source for key in keys)
+    assert f"git checkout -q {setup.DEFAULT_COMFYUI_VERSION} " in (_ROOT / "Dockerfile").read_text()
     for preset in config["presets"]:
         assert set(preset["defaults"]) <= keys
         assert setup.parse_models(preset["defaults"]["MODELS"])[0][2]
