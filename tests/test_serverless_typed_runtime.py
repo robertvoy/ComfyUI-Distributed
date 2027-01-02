@@ -282,11 +282,14 @@ class TypedRuntimeTests(unittest.IsolatedAsyncioTestCase):
 class TypedDownloadTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_bound_cap_and_redirect_policy_without_credentials(self):
         typed = importlib.import_module(runtime.__package__ + ".serverless_typed_results")
+        media = importlib.import_module(runtime.__package__ + ".serverless_media")
+
         class DownloadResponse(Response):
             headers = {}
+            pieces = (b"ab", b"cd")
             async def chunks(self, _size):
-                yield b"ab"
-                yield b"cd"
+                for piece in self.pieces:
+                    yield piece
             @property
             def content(self):
                 return types.SimpleNamespace(iter_chunked=self.chunks)
@@ -297,22 +300,26 @@ class TypedDownloadTests(unittest.IsolatedAsyncioTestCase):
         session = DownloadSession()
         session.calls = []
         session.response = DownloadResponse()
-        with patch.object(typed.aiohttp, "TCPConnector", return_value=object()), \
-                patch.object(typed.aiohttp, "ClientSession", return_value=session) as factory:
+        with patch.object(media.aiohttp, "TCPConnector", return_value=object()), \
+                patch.object(media.aiohttp, "ClientSession", return_value=session) as factory:
             self.assertEqual(await typed.download_public_artifact("https://example.com/a", max_bytes=contract.MAX_ARTIFACT_BYTES), b"abcd")
             self.assertFalse(factory.call_args.kwargs["trust_env"])
             self.assertNotIn("headers", factory.call_args.kwargs)
             self.assertFalse(session.calls[0][1]["allow_redirects"])
             with self.assertRaises(ValueError):
                 await typed.download_public_artifact("https://example.com/a", max_bytes=3)
+            session.response.pieces = ()
+            self.assertEqual(await typed.download_public_artifact("https://example.com/a", max_bytes=0), b"")
+            with self.assertRaisesRegex(media.ServerlessMediaError, "empty"):
+                await media.download_public_artifact("https://example.com/a")
             session.response.status = 302
             session.response.headers = {"Location": "https://127.0.0.1/private"}
-            with self.assertRaises(ValueError):
-                await typed.download_public_artifact("https://example.com/a", max_bytes=4)
+            with self.assertRaisesRegex(ValueError, "^Media artifact download failed or exceeded its byte limit$"):
+                await typed.download_public_artifact("https://example.com/a?signature=secret", max_bytes=4)
         for url in ("http://example.com/a", "https://127.0.0.1/a", "https://user:pass@example.com/a"):
             with self.assertRaises(ValueError):
                 await typed.download_public_artifact(url, max_bytes=4)
-        resolver = typed._PublicResolver()
+        resolver = media._PublicResolver()
         with patch.object(resolver, "_getaddrinfo", AsyncMock(return_value=[
                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))])):
             with self.assertRaises(OSError):

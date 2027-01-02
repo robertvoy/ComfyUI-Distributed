@@ -3,8 +3,6 @@ Process management utilities for ComfyUI-Distributed.
 """
 import os
 import subprocess
-import platform
-import signal
 import sys
 
 try:
@@ -23,18 +21,25 @@ CREATE_TIME_TOLERANCE_SECONDS = 2.0
 
 
 def is_process_alive(pid):
-    """Check if a process with given PID is still alive."""
+    """Probe one PID without signalling it or parsing a process listing."""
+    if type(pid) is not int or pid <= 0:
+        return False
     try:
-        if platform.system() == "Windows":
-            # Windows: use tasklist
-            result = subprocess.run(['tasklist', '/FI', f'PID eq {pid}'],
-                                  capture_output=True, text=True)
-            return str(pid) in result.stdout
-        else:
-            # Unix: send signal 0
-            os.kill(pid, 0)
-            return True
-    except (OSError, subprocess.SubprocessError):
+        if sys.platform == "win32":
+            import _winapi
+            # An exited process can still have an open handle. Only a running
+            # process times out on a zero-duration wait. No terminate rights.
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+            finally:
+                _winapi.CloseHandle(handle)
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        # A denied probe is not evidence that the master exited.
+        return True
+    except (OSError, OverflowError):
         return False
 
 

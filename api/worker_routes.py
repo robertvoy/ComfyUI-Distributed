@@ -12,6 +12,7 @@ from aiohttp import web
 import server
 
 from ..utils.config import load_config
+from ..utils.interfaces import get_network_ips
 from ..utils.logging import debug_log, log
 from ..utils.network import (
     build_worker_url,
@@ -156,66 +157,6 @@ async def clear_launching_state(request):
         return web.json_response({"status": "success"})
     except Exception as e:
         return await handle_api_error(request, e, 500)
-
-
-def get_network_ips():
-    """Get all network IPs, trying multiple methods."""
-    ips = []
-    hostname = socket.gethostname()
-
-    # Method 1: Try socket.getaddrinfo
-    try:
-        addr_info = socket.getaddrinfo(hostname, None)
-        for info in addr_info:
-            ip = info[4][0]
-            if ip and ip not in ips and not ip.startswith('::'):  # Skip IPv6 for now
-                ips.append(ip)
-    except (socket.gaierror, OSError):
-        pass
-
-    # Method 2: Try to connect to external server and get local IP
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))  # Google DNS
-        local_ip = s.getsockname()[0]
-        s.close()
-        if local_ip not in ips:
-            ips.append(local_ip)
-    except (OSError, socket.error):
-        pass
-
-    # Method 3: Platform-specific commands
-    try:
-        if platform.system() == "Windows":
-            # Windows ipconfig
-            result = subprocess.run(["ipconfig"], capture_output=True, text=True)
-            lines = result.stdout.split('\n')
-            for i, line in enumerate(lines):
-                if 'IPv4' in line and i + 1 < len(lines):
-                    ip = lines[i].split(':')[-1].strip()
-                    if ip and ip not in ips:
-                        ips.append(ip)
-        else:
-            # Unix/Linux/Mac ifconfig or ip addr
-            try:
-                result = subprocess.run(["ip", "addr"], capture_output=True, text=True)
-            except (FileNotFoundError, OSError):
-                try:
-                    result = subprocess.run(["ifconfig"], capture_output=True, text=True)
-                except (FileNotFoundError, OSError):
-                    result = None
-
-            import re
-            ip_pattern = re.compile(r'inet\s+(\d+\.\d+\.\d+\.\d+)')
-            if result is not None:
-                for match in ip_pattern.finditer(result.stdout):
-                    ip = match.group(1)
-                    if ip and ip not in ips:
-                        ips.append(ip)
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    return ips
 
 
 def get_recommended_ip(ips):
