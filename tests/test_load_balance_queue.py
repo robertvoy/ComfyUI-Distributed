@@ -140,7 +140,7 @@ class LoadBalanceQueueTests(unittest.IsolatedAsyncioTestCase):
         self.lb.WorkerSnapshot = FakeSnapshot
 
     def _queue_run(self, prompt_id, master_may_run=True, dispatch_error=None, requeue_errors=0, queued=True,
-                   prepare_error=None, prepare_gate=None, ambiguous=False, requeue_gate=None):
+                   prepare_error=None, prepare_gate=None, ambiguous=False, requeue_gate=None, candidates=None):
         """Register a run. ``prepare_gate`` (an Event) delays preparation until set;
         ``ambiguous`` makes the first send raise AmbiguousDispatchError after the
         worker has in fact accepted the job (its acknowledgement was lost)."""
@@ -180,7 +180,9 @@ class LoadBalanceQueueTests(unittest.IsolatedAsyncioTestCase):
             self.requeued.append((prompt_id, worker["id"]))
             self.prompt_queue.put((100 + len(self.requeued), prompt_id, {"delegate": worker["id"]}, {}, [], {}))
 
-        record = self.lb.PendingRun(prompt_id, [f"job-{prompt_id}"], self.workers, master_may_run,
+        if candidates is None:
+            candidates = self.workers
+        record = self.lb.PendingRun(prompt_id, [f"job-{prompt_id}"], candidates, master_may_run,
                                     prepare_for_worker, send_to_worker, requeue_as_delegate)
         self.queue.register(record)
         if queued:
@@ -826,6 +828,206 @@ class LoadBalanceQueueTests(unittest.IsolatedAsyncioTestCase):
         self.remaining["w2"] = 0
         await self.queue.run_cycle()
         self.assertEqual(len(self.dispatched), 1)
+
+    async def _change_during_probe(self, change):
+        async def probe(workers, *args):
+            change()
+            return [{"worker": worker, "queue_remaining": 0} for worker in workers]
+
+        with patch.object(self.lb, "probe_worker_queues", side_effect=probe):
+            return await self.queue.run_cycle()
+
+    async def test_deletion_during_probe_releases_slot_for_waiting_run(self):
+        self._queue_run("a")
+        self._queue_run("b", candidates=self.workers[:1])
+        self._queue_run("c", candidates=self.workers[1:])
+        claims = await self._change_during_probe(
+            lambda: self.prompt_queue.delete_queue_item(lambda item: item[1] == "b"))
+        self.assertCountEqual(self.dispatched, [("a", "w1"), ("c", "w2")])
+        self.assertEqual(len(claims), 2)
+        self.assertIsNone(self.queue.lookup_job("job-b"))
+
+    async def test_master_takeover_during_probe_frees_both_remote_slots(self):
+        a = self._queue_run("a")
+        self._queue_run("b", candidates=self.workers[:1])
+        self._queue_run("c", candidates=self.workers[1:])
+        await self._change_during_probe(self.prompt_queue.start_next)
+        self.assertEqual(a.assigned, self.lb.MASTER)
+        self.assertCountEqual(self.dispatched, [("b", "w1"), ("c", "w2")])
+
+    async def test_running_delegate_during_probe_still_needs_a_worker(self):
+        self._queue_run("a", master_may_run=False)
+        self._queue_run("b", candidates=self.workers[:1])
+        await self._change_during_probe(self.prompt_queue.start_next)
+        self.assertCountEqual(self.dispatched, [("a", "w2"), ("b", "w1")])
+
+    async def test_clear_during_probe_reserves_no_worker(self):
+        self._queue_run("a")
+        self.assertEqual(await self._change_during_probe(self.prompt_queue.wipe_queue), [])
+        self.assertEqual(self.queue._recent_dispatch, {})
+        self.assertEqual(self.dispatched, [])
+
+    async def test_eager_dispatch_during_probe_invalidates_idle_reply(self):
+        self._queue_run("a", candidates=self.workers[1:])
+
+        def eager():
+            self.queue.register_dispatched(self._queue_run("eager", queued=False), self.workers[1])
+
+        self.assertEqual(await self._change_during_probe(eager), [])
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.prompt_queue.prompt_ids(), ["a"])
+
+    async def _cancel_at(self, record, method, after=False):
+        entered = asyncio.Event()
+        original = getattr(record, method)
+
+        async def block(*args):
+            if after:
+                await original(*args)
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(record, method, block):
+            task = asyncio.create_task(self.queue.run_cycle())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertFalse(record.claiming)
+        self.queue._recent_dispatch.clear()
+
+    async def test_task_cancel_during_prepare_restores_unsent_prompt(self):
+        record = self._queue_run("a")
+        self.remaining["w1"] = 0
+        await self._cancel_at(record, "prepare_for_worker")
+        self.assertEqual(self.prompt_queue.prompt_ids(), ["a"])
+        await self.queue.run_cycle()
+        self.assertEqual(self.dispatched, [("a", "w1")])
+
+    async def test_task_cancel_during_send_does_not_replay_running_collector(self):
+        record = self._queue_run("a", master_may_run=False)
+        self.prompt_queue.start_next()
+        self.remaining["w1"] = 0
+        await self._cancel_at(record, "send_to_worker", after=True)
+        self.remaining = {"w1": 1, "w2": 0}
+        await self.queue.run_cycle()
+        self.assertEqual(self.dispatched, [("a", "w1")])
+        self.assertEqual(record.unresolved, self.workers[0])
+        self.queue.result_delivered("job-a")
+        await self.queue.run_cycle()
+        self.assertEqual(record.assigned_id, "w1")
+        self.assertEqual(self.requeued, [])
+
+    async def test_task_cancel_during_send_keeps_removed_prompt_tracked(self):
+        record = self._queue_run("a")
+        self.remaining["w1"] = 0
+        await self._cancel_at(record, "send_to_worker", after=True)
+        await self.queue.run_cycle()
+        self.assertIs(self.queue.lookup_job("job-a"), record)
+        self.assertEqual(record.unresolved, self.workers[0])
+        self.assertEqual(record.unresolved_item[1], "a")
+        self.queue.result_delivered("job-a")
+        await self.queue.run_cycle()
+        self.assertEqual(self.dispatched, [("a", "w1")])
+        self.assertEqual(self.requeued, [("a", "w1")])
+
+    async def test_task_cancel_during_delegate_insertion_retries_only_collector(self):
+        record = self._queue_run("a", master_may_run=False)
+        self.remaining["w1"] = 0
+        await self._cancel_at(record, "requeue_as_delegate")
+        await self.queue.run_cycle()
+        self.assertEqual(record.assigned_id, "w1")
+        self.assertEqual(self.requeued, [("a", "w1")])
+        self.assertEqual(self.dispatched, [("a", "w1")])
+
+    async def test_task_cancel_after_delegate_insertion_does_not_repeat_it(self):
+        record = self._queue_run("a", master_may_run=False)
+        self.remaining["w1"] = 0
+        await self._cancel_at(record, "requeue_as_delegate", after=True)
+        await self.queue.run_cycle()
+        self.assertEqual(record.assigned_id, "w1")
+        self.assertEqual(self.requeued, [("a", "w1")])
+        self.assertEqual(self.dispatched, [("a", "w1")])
+
+    async def test_cancel_before_claim_coroutine_starts_does_not_strand_prompt(self):
+        self._queue_run("a")
+        self.remaining["w1"] = 0
+        busy = self.queue.mark_worker_busy
+
+        def cancel_next_tick(worker_id):
+            busy(worker_id)
+            asyncio.get_running_loop().call_soon(asyncio.current_task().cancel)
+
+        with patch.object(self.queue, "mark_worker_busy", cancel_next_tick):
+            task = asyncio.create_task(self.queue.run_cycle())
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.queue._recent_dispatch.clear()
+        await self.queue.run_cycle()
+        self.assertEqual(self.dispatched, [("a", "w1")])
+
+    async def test_idle_workers_accommodate_a_run_with_only_one_candidate(self):
+        self._queue_run("flexible")
+        self._queue_run("pinned", candidates=self.workers[:1])
+        self.remaining = {"w1": 0, "w2": 0}
+
+        await self.queue.run_cycle()
+
+        self.assertCountEqual(self.dispatched, [("flexible", "w2"), ("pinned", "w1")])
+        self.assertCountEqual(self.prepared, self.dispatched)
+        self.assertEqual(self.prompt_queue.prompt_ids(), [])
+
+    async def test_overlapping_candidates_can_require_two_reassignments(self):
+        w1, w2 = self.workers
+        w3 = {"id": "w3", "name": "Third"}
+        self._queue_run("first", candidates=[w1, w2])
+        self._queue_run("second", candidates=[w2, w3])
+        self._queue_run("third", candidates=[w1])
+        self.remaining = {"w1": 0, "w2": 0, "w3": 0}
+
+        await self.queue.run_cycle()
+
+        self.assertCountEqual(self.dispatched, [("first", "w2"), ("second", "w3"), ("third", "w1")])
+
+    async def test_newer_flexible_run_cannot_jump_an_older_eligible_run(self):
+        self._queue_run("first")
+        self._queue_run("second", candidates=self.workers[:1])
+        self._queue_run("third")
+        self.remaining = {"w1": 0, "w2": 0}
+
+        await self.queue.run_cycle()
+
+        self.assertCountEqual(self.dispatched, [("first", "w2"), ("second", "w1")])
+        self.assertEqual(self.prompt_queue.prompt_ids(), ["third"])
+
+    async def test_pinned_run_cannot_displace_an_older_run_if_other_worker_is_busy(self):
+        self._queue_run("first")
+        self._queue_run("second", candidates=self.workers[:1])
+        self.remaining = {"w1": 0, "w2": 1}
+
+        await self.queue.run_cycle()
+
+        self.assertEqual(self.dispatched, [("first", "w1")])
+        self.assertEqual(self.prompt_queue.prompt_ids(), ["second"])
+
+    async def test_run_taken_by_master_during_probes_is_not_matched(self):
+        first = self._queue_run("first")
+        self._queue_run("second", candidates=self.workers[:1])
+
+        async def probe(workers, *_args):
+            self.prompt_queue.start_next()
+            await self.queue.wait_for_assignment(first)
+            return [{"worker": worker, "queue_remaining": 0} for worker in workers]
+
+        with patch.object(self.lb, "probe_worker_queues", probe):
+            await self.queue.run_cycle()
+
+        self.assertEqual(first.assigned_id, self.lb.MASTER)
+        self.assertEqual(self.dispatched, [("second", "w1")])
+        self.assertEqual(self.prepared, self.dispatched)
+        self.assertNotIn("w2", self.queue._recent_dispatch)
 
     async def test_participating_master_gets_delegate_only_after_worker_delivers(self):
         """The master executor must not be parked on a collector waiting for a worker."""
