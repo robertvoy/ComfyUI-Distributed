@@ -10,6 +10,8 @@ workers do not need the full ComfyUI-Distributed extension installed.
 
 ## Setup
 
+**No endpoint yet?** An AI agent can [build one for your workflow](../skills/comfyui-distributed/references/serverless-endpoint.md), or you can follow the same steps yourself.
+
 1. Add a worker in the Distributed panel and select **Serverless (Runpod)**.
 2. Enter its name, Runpod **endpoint ID** (not a URL; a pasted `https://api.runpod.ai/v2/<id>/…`
    URL is trimmed to the ID), and API key.
