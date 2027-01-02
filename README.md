@@ -85,6 +85,29 @@ ComfyUI Distributed supports four types of workers:
 
 3. Read the [setup guide](/docs/worker-setup-guides.md) for adding workers
 
+### Install with an AI agent
+
+Using Hermes, Claude Code, Codex or another agent with terminal access? Run it on the computer where you use ComfyUI and paste this:
+
+```text
+Install and set up ComfyUI-Distributed for me.
+
+Read this guide first and follow it:
+https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/main/skills/comfyui-distributed/SKILL.md
+
+Start by finding my ComfyUI installation and GPUs without changing anything. Then tell me what you found and what you plan to do.
+
+Ask me before you restart ComfyUI, change worker permissions, open a tunnel or port, or use a paid service. When you finish, run a small test and show me which workers returned images.
+```
+
+To set up a worker on another computer, your agent needs access to that computer too, or it can give you the steps to run there.
+
+Already installed? The [same guide](/skills/comfyui-distributed/SKILL.md) helps an agent fix a worker that's offline or not returning images. To add it to Hermes as a skill:
+
+```bash
+hermes skills install robertvoy/ComfyUI-Distributed/skills/comfyui-distributed
+```
+
 ---
 
 ## Official Sponsor
