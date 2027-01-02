@@ -1,6 +1,6 @@
 ---
 name: comfyui-distributed
-description: Use when installing ComfyUI-Distributed, connecting local, remote or cloud GPU workers, building a Runpod Serverless endpoint for a ComfyUI workflow, or finding out why a worker is offline, unapproved or not returning images.
+description: Use when installing ComfyUI-Distributed, connecting local, remote or cloud GPU workers, using the Runpod Pod template, building a Runpod Serverless endpoint for a ComfyUI workflow, or finding out why a worker is offline, unapproved or not returning images.
 license: Apache-2.0
 metadata:
   hermes:
@@ -20,6 +20,7 @@ Read only the guide you need:
 | Install or update the extension | [references/install.md](references/install.md) |
 | Add and test a local, remote or cloud worker | [references/connect-workers.md](references/connect-workers.md) |
 | A worker is offline, unapproved, idle or its images never arrive | [references/diagnose.md](references/diagnose.md) |
+| Use the Runpod Pod template, on its own or as a cloud worker | [references/runpod-pod.md](references/runpod-pod.md) |
 | Build a Runpod Serverless endpoint for an image, video or audio workflow | [references/serverless-endpoint.md](references/serverless-endpoint.md) |
 
 To connect a Runpod Serverless endpoint that already works, follow `docs/serverless-workers.md`.
@@ -64,7 +65,7 @@ Approval for one of these doesn't cover the others.
 
 ## Always
 
-- **Never put ComfyUI on the public internet.** Anyone who can open it can run code on that machine. Use a trusted LAN, a VPN or a protected tunnel.
+- **Never put ComfyUI on the public internet.** Anyone who can open it can run code on that machine. Use a trusted LAN, a VPN or a protected tunnel. The Runpod Pod template opens public links with no login, so [warn the user first](references/runpod-pod.md#warn-the-user-first).
 - Ask the user to enter passwords and API keys themselves. Keep them out of chat, commands, workflows and `workers.json`.
 - Don't queue a job again after a timeout until you've checked whether the first one ran.
 - Don't edit the extension's code to get past a problem. If it looks like a bug, help the user report it.

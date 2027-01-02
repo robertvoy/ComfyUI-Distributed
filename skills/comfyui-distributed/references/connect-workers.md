@@ -8,7 +8,7 @@ Connect and test one worker before adding more. The full setup steps are in `doc
 | --- | --- |
 | Local | Another GPU in the master's computer |
 | Remote | A computer on the same LAN or VPN |
-| Cloud | A rented machine with a protected HTTPS address |
+| Cloud | A rented machine with a protected HTTPS address. For Runpod, start with [the Pod template](runpod-pod.md). |
 
 The master already uses one GPU. **Don't add the master as a worker.** On a computer with two GPUs, add one worker, not two.
 
