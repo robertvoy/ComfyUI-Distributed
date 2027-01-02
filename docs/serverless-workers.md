@@ -1,27 +1,30 @@
-# Runpod serverless workers (preview)
+# Runpod Serverless workers
 
-A **Serverless (Runpod)** worker is a queue-based endpoint, not a permanent
-ComfyUI machine. Runpod chooses the actual GPU workers. This page describes the
-default **`legacy-image-v1`** profile: Distributed submits normal ComfyUI API
-workflows and collects returned image files. For image/audio collection and
-opt-in exact IMAGE returns, use [the `comfy-media-v1` profile](serverless-media.md)
-with the same **Distributed Collector** (`DistributedCollector`). The endpoint
-workers do not need the full ComfyUI-Distributed extension installed.
+Use **Distributed Collector** to run part of a workflow on a Runpod queue endpoint. Runpod assigns the GPU. Your Linux or macOS master collects the results and runs the nodes after the Collector. The endpoint needs neither ComfyUI-Distributed nor an inbound connection to the master.
+
+## Supported workflows
+
+Choose **Endpoint media profile** in the worker settings. Distributed does not detect the profile automatically.
+
+- **Legacy images (existing handler)** (`legacy-image-v1`, default): connect `images` for still images, including generation and model-based upscaling. Existing image endpoints need no changes. Leave `audio` disconnected.
+- **Typed media v1 (requires endpoint bridge)** (`comfy-media-v1`): connect `images`, `audio` or both. For short video, send the frames through `images`, choose `h264` for `transfer_format` and combine the frames with optional audio on the master. The Collector does not return a native `VIDEO` object. See [media setup and limits](serverless-media.md).
 
 ## Setup
 
 **No endpoint yet?** An AI agent can [build one for your workflow](../skills/comfyui-distributed/references/serverless-endpoint.md), or you can follow the same steps yourself.
 
+The simplest route is the [ready-made template](../.runpod/README.md), which installs your workflow's custom nodes and models for you, and supports video and audio. [Create an endpoint](https://get.runpod.io/comfyui-distributed-serverless) with the [settings in the guide](../skills/comfyui-distributed/references/serverless-endpoint.md#use-the-template).
+
+**New to Runpod?** [Sign up here](https://get.runpod.io/0bw29uf3ug0p) first. The `get.runpod.io` links are partner links that support this project.
+
 1. Add a worker in the Distributed panel and select **Serverless (Runpod)**.
 2. Enter its name, Runpod **endpoint ID** (not a URL; a pasted `https://api.runpod.ai/v2/<id>/…`
    URL is trimmed to the ID), and API key.
-3. Start with **Images per run = 1** and **Timeout = 1800**.
+3. Select the profile above and start with **Images per run = 1**. Set **Timeout** to cover the queue, worker setup, execution and result download. If setup alone can take 1800 seconds, set a longer timeout here.
 4. Save and [approve the exact endpoint on the POSIX master](worker-permissions.md), then choose **Test Saved Endpoint**. This checks authentication and
    endpoint health only; it does not start GPU inference or prove model/node compatibility.
 5. Grant `paid: true` only if you intend to allow spend. Enable the worker when you want queued Distributed workflows to use it.
-6. Connect the **Distributed Collector**'s `images` input and queue through
-   Distributed as usual. Leave `audio` unconnected for this legacy profile.
-   Enable **Delegate Only** if the master should collect without generating locally.
+6. Connect the Collector inputs for your profile and queue through Distributed. Enable **Master orchestrator only** if the master should collect without generating locally.
 
 **1.8: Off blocks new paid work.** An explicitly selected disabled pool rejects the whole queue request, even alongside direct workers. The switch also applies to waiting items before each new submission. Already submitted jobs continue; use status, recovery or cancellation as appropriate. Do not blindly resubmit an uncertain job. The panel cannot override `paid: false`, but anyone with panel access can turn an authorised pool back on. Host permission is not a per-user spending limit. No tunnel is needed.
 
@@ -34,8 +37,7 @@ users: anyone able to queue arbitrary workflows can run code and spend endpoint 
 
 ## Endpoint contract
 
-The endpoint must accept this generic input shape; named application modes are
-not used:
+For `comfy-media-v1`, see the [typed media contract](serverless-media.md). The default `legacy-image-v1` handler must accept this generic input shape, without named application modes:
 
 ```json
 {
@@ -52,7 +54,7 @@ not used:
 For image inputs, `images` contains `{ "name": "input.png", "image": "<base64>" }`
 entries and the handler must rewrite `LoadImage` references to the staged files.
 The adapter transfers local input images; it does not copy models or install nodes.
-All referenced models and custom nodes must already exist in the endpoint image.
+The models and custom nodes must be available when the workflow runs. The template installs the ones you specify at startup.
 
 On completion, Runpod's `output.images` must contain artifact records such as:
 
@@ -81,9 +83,7 @@ incomplete serverless batch.
 
 ## Scheduling and cancellation
 
-- **Images per run** (1–16) is how many separate Runpod jobs this worker submits
-  for each queued run. Each returns one image and receives its own Distributed
-  Seed/Value overrides. All of them are submitted at once.
+- **Images per run** (1–16) counts separate Runpod jobs, not frames or audio items. Distributed submits the jobs together, each with its own Distributed Seed/Value overrides.
 - How many of those jobs actually run in parallel is decided by the Runpod
   endpoint's **max workers**, not by Distributed. Jobs beyond that wait in
   Runpod's queue. To run every image at the same time, keep Images per run at or
@@ -183,6 +183,13 @@ are finished. No credentials or ledger files need to be edited by hand.
 - No remote GPU discovery, endpoint provisioning, model synchronization, automatic
   scaling changes, or inbound master callback/tunnel is needed.
 
-These docs describe the implementation, not a test result. A successful health
-check is not a paid end-to-end generation test; validate your deployed handler
-and model inventory with one image per run before increasing it.
+## Verified on Runpod
+
+We tested the template on Runpod queue endpoints with ComfyUI 0.50.0, NVIDIA L4 and RTX 4090 GPUs. We checked the outputs with Distributed’s Collector decoders.
+
+- **Images:** SDXL generated an 832×640 image. Real-ESRGAN upscaled a 64×64 image to 256×256.
+- **Video and audio:** Wan 2.1 1.3B returned 49 frames at 832×480 via H.264 with a silent stereo track. A separate 48 kHz stereo test returned all 24,000 samples per channel unchanged.
+- **Shared storage:** two workers started with the same SDXL model missing from a standard network volume. One downloaded it and the other verified the SHA-256 checksum and reused it.
+- **Recovery:** Runpod confirmed cancellation of running test nodes on both profiles. Follow-up jobs succeeded on fresh worker processes. The endpoint also rejected an oversized typed result and accepted the next valid job without restarting.
+
+These checks used the template code on temporary endpoints, not a Runpod Hub build or a sustained load test. **Test Saved Endpoint** checks health only. Run your own workflow once with **Images per run = 1** before increasing it.

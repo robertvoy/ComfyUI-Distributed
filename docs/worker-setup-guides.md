@@ -60,7 +60,7 @@ Use a private network or protected tunnel in both directions. For HTTP over a VP
 
 ### Deploy Cloud Worker on Runpod
 
-1. On [Runpod](https://get.runpod.io/0bw29uf3ug0p), select the [ComfyUI Distributed Pod template](https://console.runpod.io/deploy?template=m21ynvo8yo&ref=0bw29uf3ug0p) or your own image. Check its CUDA requirements, VRAM and exposed ports before deploying.
+1. Open the [ComfyUI Distributed Pod template](https://get.runpod.io/comfyui-distributed) (partner link, supports this project) or use your own image. Check its CUDA requirements, VRAM and exposed ports before deploying.
 2. Optional: mount a [network volume](https://docs.runpod.io/pods/storage/create-network-volumes) at `/workspace` to keep models between Pods. Storage charges continue after you terminate the Pod.
 3. Deploy the Pod. In JupyterLab, check the Distributed version, install any missing custom nodes and put models in the matching folders under `/workspace/ComfyUI/models/`. Restart ComfyUI after installing nodes.
 4. [Connect the worker](#connect-the-cloud-worker). When finished, save your results and stop or terminate the Pod.

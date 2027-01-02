@@ -37,18 +37,17 @@ def endpoint_nodes(graph):
         if node["class_type"] not in VALUE_NODES | {"DistributedCollector"} and (
             "distributed" in name or "batchdivider" in name
         ):
-            raise ValueError(f"Node {node_id} ({node['class_type']}) can't be used with an image endpoint.")
+            raise ValueError(f"Node {node_id} ({node['class_type']}) can't be used with a Serverless endpoint.")
     collectors = [node for node in graph.values() if node["class_type"] == "DistributedCollector"]
     if not collectors:
         raise ValueError("Add a Distributed Collector after VAE Decode, then export the workflow again.")
     pending = []
     for node in collectors:
         inputs = node.get("inputs", {})
-        if "audio" in inputs:
-            raise ValueError("This endpoint returns images only. Disconnect audio from the Distributed Collector.")
-        if not is_link(inputs.get("images")):
-            raise ValueError("Connect an image to the Distributed Collector.")
-        pending.append(str(inputs["images"][0]))
+        connected = [str(inputs[name][0]) for name in ("images", "audio") if is_link(inputs.get(name))]
+        if not connected:
+            raise ValueError("Connect images or audio to the Distributed Collector.")
+        pending += connected
     needed = {}
     while pending:
         node_id = pending.pop()
@@ -78,6 +77,13 @@ def choices(spec):
 def check(graph, object_info, models_on_volume=False):
     """Return (custom node packs, files used, problems, things to check by hand)."""
     packs, files, problems, notes = {}, [], [], []
+    for node_id, node in sorted(graph.items()):
+        if node["class_type"] == "DistributedCollector":
+            inputs = node.get("inputs", {})
+            if is_link(inputs.get("audio")):
+                notes.append(f"node {node_id}: returns audio; needs the Typed media v1 profile")
+            if is_link(inputs.get("images")) and inputs.get("transfer_format") not in {"h264", "h265", "av1"}:
+                notes.append(f"node {node_id}: if this workflow makes video, set transfer_format to h264")
     for node_id, node in sorted(endpoint_nodes(graph).items()):
         kind, inputs = node["class_type"], node.get("inputs", {})
         info = object_info.get(kind)
@@ -111,7 +117,10 @@ def check(graph, object_info, models_on_volume=False):
             if settings.get("image_upload"):
                 notes.append(f"{label}: {value} is sent with each job")
             elif any(key.endswith("_upload") and on is True for key, on in settings.items()):
-                problems.append(f"{label}: {value} can't be sent; only images from Load Image are supported")
+                if kind in {"LoadAudio", "LoadVideo"}:
+                    notes.append(f"{label}: {value} is sent with each job; needs the Typed media v1 profile")
+                else:
+                    problems.append(f"{label}: {value} can't be sent; use ComfyUI's own Load Image, Audio or Video")
             elif options is not None and not isinstance(value, list):
                 is_model = isinstance(value, str) and Path(value).suffix.lower() in MODEL_TYPES
                 if is_model:

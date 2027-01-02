@@ -1,0 +1,90 @@
+{
+  "title": "ComfyUI Distributed",
+  "description": "Run your own ComfyUI image, video or audio workflow. List its nodes and models, no Docker needed.",
+  "type": "serverless",
+  "category": "image",
+  "iconUrl": "https://raw.githubusercontent.com/robertvoy/ComfyUI-Distributed/main/web/distributed-logo-icon.png",
+  "config": {
+    "runsOn": "GPU",
+    "containerDiskInGb": 50,
+    "gpuCount": 1,
+    "gpuIds": "AMPERE_24,ADA_24",
+    "allowedCudaVersions": [
+      "12.8",
+      "12.9",
+      "13.0",
+      "13.1",
+      "13.2"
+    ],
+    "presets": [
+      {
+        "name": "SDXL 1.0",
+        "defaults": {
+          "CUSTOM_NODES": "",
+          "MODELS": "checkpoints/sd_xl_base_1.0.safetensors=https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/462165984030d82259a11f4367a4eed129e94a7b/sd_xl_base_1.0.safetensors#sha256=31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b"
+        }
+      },
+      {
+        "name": "Real-ESRGAN 4x upscale",
+        "defaults": {
+          "CUSTOM_NODES": "",
+          "MODELS": "upscale_models/RealESRGAN_x4plus.safetensors=https://huggingface.co/Comfy-Org/Real-ESRGAN_repackaged/resolve/5fd49b7b278836f48af63ecd314d0f98ab336105/RealESRGAN_x4plus.safetensors#sha256=37f9a931c215f040aa6d50f711f2cb115f713c46df1d0d6469a8bd7bfe9a60bb"
+        }
+      }
+    ],
+    "env": [
+      {
+        "key": "CUSTOM_NODES",
+        "input": {
+          "name": "Custom nodes",
+          "type": "string",
+          "description": "https://github.com/OWNER/PACK@COMMIT, separated by spaces",
+          "default": "",
+          "advanced": false
+        }
+      },
+      {
+        "key": "MODELS",
+        "input": {
+          "name": "Models",
+          "type": "string",
+          "description": "FOLDER/FILE=https://link#sha256=CHECKSUM, separated by spaces. The checksum is optional.",
+          "default": "",
+          "advanced": false
+        }
+      },
+      {
+        "key": "HF_TOKEN",
+        "input": {
+          "name": "Hugging Face token",
+          "type": "string",
+          "description": "Only for private or gated models. Use a Runpod secret.",
+          "default": "",
+          "advanced": false
+        }
+      },
+      {
+        "key": "COMFYUI_VERSION",
+        "input": {
+          "name": "ComfyUI version",
+          "type": "string",
+          "description": "Match your own ComfyUI. Leave empty for v0.50.0.",
+          "default": "",
+          "advanced": true
+        }
+      },
+      {
+        "key": "RUNPOD_INIT_TIMEOUT",
+        "input": {
+          "name": "Setup time limit (seconds)",
+          "type": "number",
+          "description": "How long installs and downloads may take before Runpod stops the worker. Raise it for more than about 30 GB of models.",
+          "min": 420,
+          "max": 14400,
+          "default": 1800,
+          "advanced": true
+        }
+      }
+    ]
+  }
+}

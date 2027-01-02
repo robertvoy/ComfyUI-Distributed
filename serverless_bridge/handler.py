@@ -51,9 +51,24 @@ class MediaExecutionUncertain(RuntimeError):
 
 
 class _HTTPError(RuntimeError):
-    def __init__(self, status):
+    def __init__(self, status, detail=""):
         super().__init__(f"Local Comfy HTTP request failed (status {status})")
         self.status = status
+        # Why ComfyUI rejected the workflow. Endpoint operators may show it; str() stays generic.
+        self.detail = detail
+
+
+def _rejection(value):
+    """Summarise ComfyUI's validation errors, such as a model the endpoint doesn't have."""
+    def text(item):
+        item = item if isinstance(item, dict) else {}
+        return ": ".join(str(item[key]) for key in ("message", "details") if item.get(key))
+    found = []
+    nodes = value.get("node_errors")
+    for node_id, node in (nodes.items() if isinstance(nodes, dict) else ()):
+        if isinstance(node, dict) and isinstance(node.get("errors"), list):
+            found += [f"{node.get('class_type')} (node {node_id}): {text(error)}" for error in node["errors"]]
+    return ("; ".join(found) or text(value.get("error")))[:1000]
 
 
 def _scope_id(value):
@@ -417,6 +432,7 @@ class _Execution:
                 if (permit_rejection and response.status == 400 and isinstance(value, dict)
                         and value.get("error") and "prompt_id" not in value):
                     self.terminal = True
+                    raise _HTTPError(400, _rejection(value))
                 raise _HTTPError(response.status)
             if not isinstance(value, dict):
                 raise ValueError("Invalid local Comfy JSON object")
@@ -464,7 +480,9 @@ class _Execution:
         response = await self.json_request("POST", "/prompt", body=body, permit_rejection=True)
         self.prompt_id = _scope_id(response.get("prompt_id"))
         if response.get("node_errors"):
-            raise RuntimeError("Local Comfy accepted an incomplete set of execution targets")
+            error = RuntimeError("Local Comfy accepted an incomplete set of execution targets")
+            error.detail = _rejection(response)
+            raise error
         while True:
             entry = await self.history()
             if entry is not None:

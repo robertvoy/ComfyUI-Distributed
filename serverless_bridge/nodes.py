@@ -11,7 +11,7 @@ from .codec import decode_payload, encode_payload
 from .image_transfer import (FORMATS, DEFAULT_FORMAT, DEFAULT_QUALITY,
                              FORMAT_TOOLTIP, QUALITY_TOOLTIP, validate_options)
 from .contract import (
-    MAX_ARTIFACT_BYTES, MAX_ITEMS, MAX_TOTAL_BYTES, SOCKET_KINDS, VALUE_SOCKETS, ARTIFACT_KINDS,
+    MAX_ARTIFACT_BYTES, MAX_DECODED_BYTES, MAX_ITEMS, MAX_TOTAL_BYTES, SOCKET_KINDS, VALUE_SOCKETS, ARTIFACT_KINDS,
     bounded_int, identifier, validate_binding, validate_json,
 )
 
@@ -48,11 +48,13 @@ def _cpu(kind, value):
     return value
 
 
-def encode_value(kind, value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFAULT_QUALITY):
+def encode_value(kind, value, *, transfer_format=DEFAULT_FORMAT, transfer_quality=DEFAULT_QUALITY,
+                 max_decoded_bytes=None):
     fmt, quality = validate_options(transfer_format, transfer_quality)
     if kind == "IMAGE" and fmt != DEFAULT_FORMAT:
         from .image_codec import encode_image
-        return encode_image(_cpu(kind, value), transfer_format=fmt, transfer_quality=quality)
+        return encode_image(_cpu(kind, value), transfer_format=fmt, transfer_quality=quality,
+                            max_decoded_bytes=max_decoded_bytes)
     if kind == "VIDEO":
         from .video_codec import encode_video_cpu
         return encode_video_cpu(value)
@@ -85,11 +87,14 @@ def export_values(request_id, binding, values, *, transfer_format=DEFAULT_FORMAT
         raise ValueError("Unsafe media output directory")
     directory.mkdir(parents=True, exist_ok=True)
     written, artifacts, items = [], [], []
-    total = 0
+    total, decoded = 0, MAX_DECODED_BYTES
     try:
         for index, value in enumerate(values):
             descriptor, payload = encode_value(binding["kind"], value,
-                                               transfer_format=fmt, transfer_quality=quality)
+                                               transfer_format=fmt, transfer_quality=quality,
+                                               max_decoded_bytes=decoded)
+            if binding["kind"] == "IMAGE":
+                decoded = max(0, decoded - value.numel() * value.element_size())
             validate_json(descriptor)
             total += len(payload)
             if total > MAX_TOTAL_BYTES:

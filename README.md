@@ -54,7 +54,7 @@ ComfyUI Distributed supports four types of workers:
 - **Local Workers** - Additional GPUs on the same machine (auto-configured on first launch)
 - **Remote Workers** - GPUs on other computers in your network
 - **Cloud Workers** - GPUs hosted on a cloud service like Runpod, with optional tunnels for returning results
-- **Serverless (Runpod)** - Queue-based endpoints for image Collector jobs; no Distributed install or inbound tunnel on the endpoint. [Setup, endpoint contract, and preview limitations](/docs/serverless-workers.md).
+- **Serverless (Runpod)** - Run image, short video and audio workflows through Distributed Collector without installing Distributed on the endpoint or opening an inbound tunnel. [Setup and supported workflows](/docs/serverless-workers.md).
 
 > For detailed setup instructions, see the [setup guide](/docs/worker-setup-guides.md)
 
@@ -102,7 +102,7 @@ Ask me before you restart ComfyUI, change worker permissions, open a tunnel or p
 
 To set up a worker on another computer, your agent needs access to that computer too, or it can give you the steps to run there.
 
-Already installed? The [same guide](/skills/comfyui-distributed/SKILL.md) helps an agent fix a worker that's offline or not returning images. It can also build a Runpod Serverless endpoint for one of your image workflows. To add it to Hermes as a skill:
+Already installed? The [same guide](/skills/comfyui-distributed/SKILL.md) helps an agent fix a worker that's offline or not returning images. It can also build a Runpod Serverless endpoint for one of your workflows. To add it to Hermes as a skill:
 
 ```bash
 hermes skills install robertvoy/ComfyUI-Distributed/skills/comfyui-distributed

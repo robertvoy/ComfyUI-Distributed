@@ -43,7 +43,7 @@ comfy model download --url https://civitai.com/api/download/models/1759168 --rel
 </details>
 
 3. Review the LLMs output to make sure all download links are correct and save it as a .sh file, for example `download_models.sh`
-4. Launch the [ComfyUI Distributed Pod](https://console.runpod.io/deploy?template=m21ynvo8yo&ref=ak218p52) with these Environment Variables:
+4. Launch the [ComfyUI Distributed Pod](https://get.runpod.io/comfyui-distributed) (partner link, supports this project) with these Environment Variables:
    - `CIVITAI_API_TOKEN`: [get your token here](https://civitai.com/user/account)
    - `HF_API_TOKEN`: [get your token here](https://huggingface.co/settings/tokens)
 5. Upload the .sh file to your Runpod instance, into `/workspace`

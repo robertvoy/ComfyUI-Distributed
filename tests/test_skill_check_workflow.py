@@ -16,6 +16,7 @@ INFO = {
     "Tint": {"python_module": "custom_nodes.TintPack", "input": {"required": {"image": ["IMAGE"]}}},
     "LoadImage": {"python_module": "nodes", "input": {"required": {"image": [["x.png"], {"image_upload": True}]}}},
     "LoadVideo": {"python_module": "nodes", "input": {"required": {"file": [["v.mp4"], {"video_upload": True}]}}},
+    "OtherVideoLoader": {"python_module": "nodes", "input": {"required": {"file": [["v.mp4"], {"video_upload": True}]}}},
 }
 
 
@@ -43,7 +44,7 @@ def test_complete_workflow_lists_what_the_endpoint_needs():
     ({"1": {"class_type": "Loader", "inputs": {"ckpt_name": "b.safetensors"}}}, "b.safetensors"),
     ({"1": {"class_type": "Unknown", "inputs": {}}}, "isn't installed"),
     ({"1": {"class_type": "Loader", "inputs": {}}}, "needs 'ckpt_name'"),
-    ({"1": {"class_type": "LoadVideo", "inputs": {"file": "v.mp4"}}}, "can't be sent"),
+    ({"1": {"class_type": "OtherVideoLoader", "inputs": {"file": "v.mp4"}}}, "can't be sent"),
 ])
 def test_missing_requirements_are_reported(node, expected):
     problems = checker.check(workflow(**node), INFO)[2]
@@ -54,7 +55,7 @@ def test_models_on_a_volume_are_listed_but_other_problems_still_fail():
     graph = workflow(**{"1": {"class_type": "Loader", "inputs": {"ckpt_name": "b.safetensors"}},
                         "3": {"class_type": "Unknown", "inputs": {"image": ["2", 0]}}})
     _, files, problems, notes = checker.check(graph, INFO, models_on_volume=True)
-    assert files == ["b.safetensors  (Loader.ckpt_name)"] and "network volume" in notes[0]
+    assert files == ["b.safetensors  (Loader.ckpt_name)"] and any("network volume" in note for note in notes)
     assert len(problems) == 1 and "isn't installed" in problems[0]
 
 
@@ -66,7 +67,19 @@ def test_new_style_dropdowns_are_checked():
 def test_input_images_do_not_need_to_be_in_the_image():
     graph = workflow(**{"1": {"class_type": "LoadImage", "inputs": {"image": "mine.png"}}})
     _, _, problems, notes = checker.check(graph, INFO)
-    assert problems == [] and "sent with each job" in notes[0]
+    assert problems == [] and any("mine.png is sent with each job" in note for note in notes)
+
+
+def test_video_and_audio_workflows_name_the_settings_they_need():
+    graph = workflow(**{"1": {"class_type": "LoadVideo", "inputs": {"file": "v.mp4"}}})
+    graph["4"]["inputs"]["audio"] = ["1", 1]
+    _, _, problems, notes = checker.check(graph, INFO)
+    text = " ".join(notes)
+    assert problems == [] and "Typed media v1" in text and "h264" in text
+    graph["4"]["inputs"]["transfer_format"] = "h264"
+    assert "set transfer_format" not in " ".join(checker.check(graph, INFO)[3])
+    del graph["4"]["inputs"]["images"]
+    assert set(checker.endpoint_nodes(graph)) == {"1"}
 
 
 @pytest.mark.parametrize("graph, expected", [
@@ -74,7 +87,7 @@ def test_input_images_do_not_need_to_be_in_the_image():
     ({"1": {"class_type": "Loader", "inputs": {}}}, "Add a Distributed Collector"),
     (workflow(**{"7": {"class_type": "UltimateSDUpscaleDistributed", "inputs": {}}}), "can't be used"),
     (workflow(**{"4": {"class_type": "DistributedCollector",
-                       "inputs": {"images": ["3", 0], "audio": ["3", 0]}}}), "images only"),
+                       "inputs": {"load_balance": False}}}), "Connect images or audio"),
 ])
 def test_unsupported_workflows_are_refused(graph, expected):
     with pytest.raises(ValueError, match=expected):

@@ -20,7 +20,7 @@ Read only the guide you need:
 | Install or update the extension | [references/install.md](references/install.md) |
 | Add and test a local, remote or cloud worker | [references/connect-workers.md](references/connect-workers.md) |
 | A worker is offline, unapproved, idle or its images never arrive | [references/diagnose.md](references/diagnose.md) |
-| Build a Runpod Serverless endpoint for an image workflow | [references/serverless-endpoint.md](references/serverless-endpoint.md) |
+| Build a Runpod Serverless endpoint for an image, video or audio workflow | [references/serverless-endpoint.md](references/serverless-endpoint.md) |
 
 To connect a Runpod Serverless endpoint that already works, follow `docs/serverless-workers.md`.
 

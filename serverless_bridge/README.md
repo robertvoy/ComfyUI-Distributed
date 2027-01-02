@@ -1,5 +1,9 @@
 # Standalone `comfy-media-v1` endpoint bridge
 
+**Using Runpod?** The [ready-made template](../.runpod/README.md) installs this bridge
+and handles jobs for you. Its [worker.py](../.runpod/worker.py) is also a working
+example of the supervisor described below.
+
 This directory is independently installable. It registers two internal Comfy V3
 nodes, `MediaImportV1` and `MediaExportV1`, and provides the asynchronous HTTP
 executor `execute_media_request`. It does **not** start ComfyUI, provision an
@@ -278,5 +282,6 @@ unidentifiable files are not claimed; directories and all unidentified leftovers
 remain lifecycle-owned. This is not a temp-directory sweep. Independently decoded
 VIDEO objects do not depend on either staging or exporter files.
 
-This guide describes the source contract, not a test result. No live provider/GPU
-validation is claimed, and this directory is not a turnkey provider deployment.
+This guide describes the source contract. The ready-made Runpod template has returned
+video frames and audio from a real GPU through this bridge; this directory on its own is
+not a turnkey provider deployment.

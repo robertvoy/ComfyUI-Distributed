@@ -2,3 +2,5 @@
 /tests/
 /web/tests/
 /conftest.py
+# The Runpod Hub template is built from Git.
+/.runpod/

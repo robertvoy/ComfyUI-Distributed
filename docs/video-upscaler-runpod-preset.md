@@ -2,7 +2,7 @@
 
 **Accelerated Creative Video Upscaler On Runpod:**
 
-1. Use the [ComfyUI Distributed Pod](https://console.runpod.io/deploy?template=m21ynvo8yo&ref=0bw29uf3ug0p) template.
+1. Use the [ComfyUI Distributed Pod](https://get.runpod.io/comfyui-distributed) template (partner link, supports this project).
 2. Filter instances by CUDA 12.8 (add filter in Additional Filters at the top of the page).
 3. Choose 4x 5090s
 4. Press Edit Template to configure the pod's Environment Variables:

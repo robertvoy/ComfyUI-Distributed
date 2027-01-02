@@ -3,6 +3,7 @@
 No provider or ComfyUI bootstrap imports. Network I/O is supplied by the caller,
 which must enforce public-HTTPS resolution, redirect and streaming byte limits.
 """
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -15,6 +16,8 @@ PROFILE = "comfy-media-v1"
 VERSION = 1
 MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
+# Decoded IMAGE results of one job; compressed video is far larger once decoded.
+MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024
 MAX_ARTIFACTS = 128
 MAX_ITEMS = 64
 MAX_DESCRIPTOR_BYTES = 128 * 1024
@@ -238,6 +241,7 @@ async def decode_response(response, *, request_id, bindings, download=None, max_
     from .codec import decode_payload
     cache = {}
     decoded = {}
+    remaining = MAX_DECODED_BYTES
     for bid, artifacts in ordered.items():
         values = []
         for artifact in artifacts:
@@ -247,6 +251,12 @@ async def decode_response(response, *, request_id, bindings, download=None, max_
                 if artifact["kind"] == "VIDEO":
                     from .video_codec import decode_video
                     cache[aid] = decode_video(artifact["descriptor"], payload)
+                elif artifact["kind"] == "IMAGE":
+                    # Decoding a clip takes seconds; keep the server responsive.
+                    value = await asyncio.to_thread(decode_payload, "IMAGE", artifact["descriptor"], payload,
+                                                    max_decoded_bytes=remaining)
+                    remaining = max(0, remaining - value.numel() * value.element_size())
+                    cache[aid] = value
                 else:
                     cache[aid] = decode_payload(artifact["kind"], artifact["descriptor"], payload)
             values.append(cache[aid])
