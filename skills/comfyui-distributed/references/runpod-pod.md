@@ -1,6 +1,6 @@
 # Use a Runpod Pod
 
-The [ComfyUI Distributed Pod template](https://get.runpod.io/comfyui-distributed) starts a rented machine with ComfyUI, ComfyUI-Manager and Distributed already installed. This is a partner link that supports ComfyUI-Distributed. Tell the user that when you share it.
+The [ComfyUI Distributed Pod template](https://get.runpod.io/comfyui-distributed) starts a rented machine with ComfyUI, ComfyUI-Manager and Distributed already installed.
 
 A Pod is billed for as long as it runs, even when idle. To pay only while jobs run, [build a Serverless endpoint](serverless-endpoint.md) instead.
 
