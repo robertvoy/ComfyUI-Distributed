@@ -66,7 +66,7 @@ Nothing to build: it runs on Runpod's public ComfyUI image, and returns images, 
    bash -c "mkdir -p /setup && wget -qO- https://github.com/robertvoy/ComfyUI-Distributed/archive/COMMIT.tar.gz | tar xz -C /setup --strip-components=1 && exec python -u /setup/.runpod/handler.py"
    ```
 
-4. For more than a few GB of models, attach a network volume. Otherwise every new worker downloads them again, and that time is billed.
+4. For more than a few GB of models, attach a network volume with file locking and atomic renames, not a global volume. Workers share downloads and check files against supplied checksums on each start. Waiting and verification count towards billed setup time. Without a volume, every new worker downloads the models again.
 
 The template can't check the workflow before the first paid job, so make sure the checker in step 1 reported nothing missing. Then go to [step 5](#5-create-the-endpoint).
 
@@ -192,7 +192,7 @@ Read the job's error and the worker's log in the Runpod console before changing 
 | --- | --- |
 | `ComfyUI rejected the workflow` | The message names the node and setting. Usually a model or custom node is missing. |
 | `Serverless media profile/request mismatch`, or an unknown `media` input | The endpoint doesn't have video and audio support. Use the template, or add the last step of the Dockerfile. |
-| `Worker setup failed` | A template setting is wrong. The message names it. Fix it in the endpoint's settings and send the job again. |
+| `Worker setup failed` | A template setting is wrong. The message names it. The worker reports the error without requesting a restart. Correct the endpoint settings before sending another job. |
 | `Value not in list`, `not found` or a missing node | The workflow changed after the build. Export it again, rebuild and check. |
 | `ModuleNotFoundError` while a node runs | Its requirements went into the wrong Python environment. Check step 4. |
 | `ComfyUI server (127.0.0.1:8188) not reachable` | ComfyUI crashed while starting. The cause is earlier in the worker's log. |

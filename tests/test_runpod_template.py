@@ -4,8 +4,12 @@ import importlib.util
 import io
 import json
 import os
+import sys
+import threading
 import time
+import types
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -92,6 +96,9 @@ def test_only_stopped_downloads_are_removed(worker):
     for name, age in (("old.partial", setup.STOPPED_AFTER_SECONDS + 60), ("live.partial", 0), ("model.pt", 10**6)):
         (folder / name).write_bytes(b"x")
         os.utime(folder / name, (time.time() - age,) * 2)
+    with setup.model_lock(folder):
+        setup.remove_stopped_downloads()
+        assert (folder / "old.partial").exists()  # old, but still owned by a writer
     setup.remove_stopped_downloads()
     assert {path.name for path in folder.iterdir()} == {"live.partial", "model.pt"}
 
@@ -133,3 +140,50 @@ def test_hub_settings_match_the_handler():
         assert setup.parse_models(preset["defaults"]["MODELS"])[0][2]
         setup.parse_nodes(preset["defaults"]["CUSTOM_NODES"])
     assert json.loads((_ROOT / "tests.json").read_text())["tests"]
+
+
+def test_bad_settings_answer_each_job_without_requesting_a_restart(monkeypatch):
+    config = {}
+    sdk = types.SimpleNamespace(serverless=types.SimpleNamespace(start=config.update))
+    monkeypatch.setitem(sys.modules, "runpod", sdk)
+    monkeypatch.setattr(setup.signal, "signal", lambda *_: None)
+    monkeypatch.setenv("MODELS", "typo")
+    monkeypatch.delenv("CUSTOM_NODES", raising=False)
+    setup.main()
+    for job_id in ("a", "b"):
+        result = config["handler"]({"id": job_id})
+        assert "MODELS" in result["error"] and not result.get("refresh_worker")
+
+
+def test_corrupt_cache_is_replaced_before_linking(worker, monkeypatch):
+    root, requests = worker
+    (root / "volume").mkdir()
+    setup.download("vae/a.pt", "https://x.test/a", SHA)
+    cached = (root / "comfyui/models/vae/a.pt").resolve()
+    cached.write_bytes(b"corrupt")  # same size
+    monkeypatch.setattr(setup, "COMFY", root / "next")
+    setup.download("vae/a.pt", "https://x.test/a", SHA)
+    assert (root / "next/models/vae/a.pt").read_bytes() == b"weights"
+    assert len(requests) == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The Runpod worker runs on Linux")
+def test_simultaneous_cold_starts_download_once(worker, monkeypatch):
+    root, requests = worker
+    (root / "volume").mkdir()
+    # Separate worker-local links, shared cache key and file name.
+    barrier = threading.Barrier(3, timeout=5)
+    original = setup.model_lock
+
+    def contend(directory):
+        barrier.wait()  # all workers have observed a cache miss
+        return original(directory)
+
+    def start(index):
+        setup.download(f"vae/{index}/a.pt", "https://x.test/a", SHA)
+        return (root / f"comfyui/models/vae/{index}/a.pt").read_bytes()
+
+    monkeypatch.setattr(setup, "model_lock", contend)
+    with ThreadPoolExecutor(3) as pool:
+        assert list(pool.map(start, range(3))) == [b"weights"] * 3
+    assert len(requests) == 1

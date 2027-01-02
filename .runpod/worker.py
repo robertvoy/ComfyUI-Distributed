@@ -3,10 +3,10 @@
 The setup in handler.py installs this file as /handler.py, which Runpod's start script runs,
 and keeps Runpod's original next to it as runpod_image_handler.py.
 """
+import asyncio
 import os
 import signal
 import sys
-import time
 from pathlib import Path
 
 import requests
@@ -23,6 +23,8 @@ PID_FILE = Path("/tmp/comfyui.pid")
 TIMEOUT_SECONDS = 24 * 60 * 60
 TOO_LARGE = ("The result is too large to send back. For video, set transfer_format to h264 on the Distributed Collector. "
              "If it already is, use fewer frames, a smaller size or a lower transfer_quality.")
+# There is one ComfyUI process per container. A cancellation can retire it.
+_slot = asyncio.Lock()
 _stopped = False
 
 
@@ -52,12 +54,14 @@ def failure_reason(error, previous_id):
     return f"{type(error).__name__}: {error}"[:1000]
 
 
-def stop_comfyui():
+async def stop_comfyui():
     """Kill ComfyUI and wait until it is gone, so an unfinished job can't affect the next one."""
     global _stopped
     _stopped = True
     try:
         pid = int(PID_FILE.read_text())
+        if pid <= 1:
+            return
         os.kill(pid, signal.SIGKILL)
     except (OSError, ValueError):
         return
@@ -68,19 +72,49 @@ def stop_comfyui():
             return
         if state in {"Z", "X"}:
             return
-        time.sleep(0.1)
+        await asyncio.sleep(0.1)
+
+
+async def image_job(job):
+    # The stock handler blocks in requests and ws.recv(). Keep the Runpod SDK's
+    # stop listener runnable. Cancelling to_thread does NOT stop ComfyUI or the
+    # thread, so never admit another job on that worker, even if it returns late.
+    try:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            result = await asyncio.to_thread(images.handler, job)
+    except asyncio.CancelledError:
+        result = {"error": "Image job cancelled."}
+    except TimeoutError:
+        result = {"error": "Image job timed out."}
+    except Exception as error:
+        result = {"error": f"Image handler failed ({type(error).__name__}). See the worker's log."}
+    # Stock success (including partial output with warnings) follows a lookup
+    # of this prompt's history. Its error replies don't carry that proof, and
+    # may even hide a lost POST acknowledgement. Never guess from /queue.
+    if isinstance(result, dict) and not result.get("error") and isinstance(result.get("images"), list):
+        return result
+    await stop_comfyui()
+    if not isinstance(result, dict) or not result.get("error"):
+        result = {"error": "Invalid response from the image handler."}
+    return {**result, "refresh_worker": True}
 
 
 async def handler(job):
-    if _stopped:
-        return {"error": "This worker is being replaced. Send the job again.", "refresh_worker": True}
-    request = job.get("input")
-    if not isinstance(request, dict) or "media" not in request:
-        return images.handler(job)
-    if not images.check_server(f"{COMFY_URL}/", images.COMFY_API_AVAILABLE_MAX_RETRIES,
-                               images.COMFY_API_AVAILABLE_INTERVAL_MS):
+    async with _slot:
+        if _stopped:
+            return {"error": "This worker is being replaced. Send the job again.", "refresh_worker": True}
+        request = job.get("input")
+        if not isinstance(request, dict) or "media" not in request:
+            return await image_job(job)
+        return await media_job(request)
+
+
+async def media_job(request):
+    if not await asyncio.to_thread(images.check_server, f"{COMFY_URL}/", images.COMFY_API_AVAILABLE_MAX_RETRIES,
+                                   images.COMFY_API_AVAILABLE_INTERVAL_MS):
+        await stop_comfyui()
         return {"error": "ComfyUI didn't start. See the worker's log.", "refresh_worker": True}
-    previous_id, _ = latest_history()
+    previous_id, _ = await asyncio.to_thread(latest_history)
     try:
         return await execute_media_request(
             request, comfy_url=COMFY_URL, input_dir=COMFY / "input", temp_dir=COMFY / "temp",
@@ -89,7 +123,7 @@ async def handler(job):
         # ComfyUI may still be running this job. Stop it, then have Runpod replace the worker.
         print(f"media: {error}", flush=True)
         reason = failure_reason(error.__cause__ or error, previous_id)
-        stop_comfyui()
+        await stop_comfyui()
         return {"error": f"{reason} (ComfyUI was still busy, so this worker is being replaced.)", "refresh_worker": True}
     except Exception as error:
         reason = failure_reason(error, previous_id)

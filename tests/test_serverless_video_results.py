@@ -3,6 +3,7 @@ import asyncio
 import importlib
 import importlib.util
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import patch
@@ -155,3 +156,56 @@ def test_an_unfinished_job_stops_the_worker(worker, monkeypatch):
     result = run(worker, {"media": {}}, error)
     assert result["refresh_worker"] and "Loader" in result["error"] and stopped == [999999999]
     assert run(worker, {"workflow": {}})["refresh_worker"]  # Nothing else runs here.
+
+
+def test_image_connection_loss_quarantines_both_profiles(worker, monkeypatch, tmp_path):
+    monkeypatch.setattr(worker, "PID_FILE", tmp_path / "missing-pid")
+    calls = []
+
+    def disconnected(job):
+        calls.append(job)
+        return {"error": "WebSocket communication error: disconnected"}
+
+    monkeypatch.setattr(worker.images, "handler", disconnected)
+    result = run(worker, {"workflow": {}})
+    assert result["refresh_worker"] and "disconnected" in result["error"]
+    assert run(worker, {"workflow": {}})["refresh_worker"]
+    assert run(worker, {"media": {}})["refresh_worker"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("cause", ["cancel", "timeout"])
+def test_blocked_image_job_can_be_stopped(worker, monkeypatch, tmp_path, cause):
+    entered, release = threading.Event(), threading.Event()
+    stopped = []
+    pid = tmp_path / "comfyui.pid"
+    pid.write_text("999999999")
+    monkeypatch.setattr(worker, "PID_FILE", pid)
+    monkeypatch.setattr(worker.os, "kill", lambda pid, sig: stopped.append(pid))
+    monkeypatch.setattr(worker, "TIMEOUT_SECONDS", 0.2 if cause == "timeout" else 5)
+
+    def blocked(job):
+        entered.set()
+        release.wait(2)
+        return {"images": ["late"]}
+
+    async def check():
+        job = {"id": "1", "input": {"workflow": {}}}
+        task = asyncio.create_task(worker.handler(job))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            assert not task.done()
+            waiting = asyncio.create_task(worker.handler(job))
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            if cause == "cancel":
+                task.cancel()
+            result = await asyncio.wait_for(task, 1)
+            assert result["refresh_worker"] and "images" not in result
+            assert stopped == [999999999]
+            assert (await asyncio.wait_for(waiting, 1))["refresh_worker"]
+        finally:
+            release.set()
+
+    monkeypatch.setattr(worker.images, "handler", blocked)
+    asyncio.run(check())

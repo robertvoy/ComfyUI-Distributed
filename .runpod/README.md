@@ -43,11 +43,14 @@ Runpod stops a worker that isn't ready in time, then starts another, and **you p
 ## Keep the cost down
 
 - **Setup time is billed.** Custom nodes are installed each time a new worker starts.
-- **Attach a network volume for large models.** They're then downloaded once and kept. Without one, every new worker downloads them again. Volumes have their own storage charge. Files you no longer use stay in `comfyui-distributed/models` until you delete them.
-- Start with **0 active workers** and **1 max worker**. Raise the maximum after the first job works, so several workers don't download the same model at once.
+- **Attach a network volume for large models.** Workers sharing a cache entry wait for one download. Use a network volume that supports file locking and atomic renames, not a global volume. Without a volume, every new worker downloads the models again. Storage is billed separately. Remove unused files from `comfyui-distributed/models` only when the workers are stopped.
+- **Include SHA-256 checksums.** Each new worker reads and checks those files before use and replaces a damaged copy. Allow time for this in the initialization timeout. Without a checksum the worker only knows the URL, not whether the contents have changed.
+- Start with **0 active workers** and **1 max worker**. Raise the maximum after the first job works. Workers waiting on a download are still billed.
 
 ## If a job fails
 
-When setup fails, the job's error says why, such as a wrong link, commit or checksum. Fix the setting and send the job again. A wrong setting doesn't make the worker restart, but [running out of setup time](#large-models) does.
+When setup fails, the job's error says why, such as a wrong link, commit or checksum. Fix the setting and send the job again. The setup handler returns the error without asking Runpod to restart the worker. [Running out of setup time](#large-models) can still trigger a restart.
+
+Once setup succeeds, a cancelled or timed-out image job, an error from Runpod's image handler or an unconfirmed media job can leave ComfyUI running. The template stops ComfyUI, refuses further work on that worker and asks Runpod for a replacement. A replacement can incur setup charges. Check the job in Runpod before retrying.
 
 Custom nodes are code that runs on your worker, so only list packs you trust. Jobs can't change these settings.

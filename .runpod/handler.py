@@ -21,6 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -138,55 +139,105 @@ def model_store():
     return VOLUME / "comfyui-distributed" / "models" if VOLUME.is_dir() else COMFY / "downloaded-models"
 
 
+@contextmanager
+def model_lock(directory, *, wait=True):
+    """One writer per cache key. Never unlink a lock inode while peers may be waiting.
+
+    Shared storage must support POSIX file locking. Closing the descriptor
+    releases ownership even if a worker dies in the middle of a download.
+    """
+    if not directory.is_relative_to(VOLUME):
+        yield True  # Container-local setup has no other writers.
+        return
+    import fcntl
+    locks = directory.parent / ".locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with (locks / directory.name).open("a+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if wait:
+                raise
+            yield False
+            return
+        except OSError as error:
+            raise SetupError("Can't lock the model cache. Use a network volume with file locking.") from error
+        yield True
+
+
 def remove_stopped_downloads():
-    """Clear what stopped workers left behind. A live download keeps changing its file."""
+    """Only remove old partials if no writer owns the cache key."""
     for partial in model_store().glob("*/*.partial"):
         try:
             if time.time() - partial.stat().st_mtime > STOPPED_AFTER_SECONDS:
-                partial.unlink()
+                with model_lock(partial.parent, wait=False) as acquired:
+                    if acquired:
+                        partial.unlink()
         except OSError:
             pass  # Another worker finished or removed it.
 
 
-def download(target, url, checksum):
-    """Fetch one model and link it into ComfyUI's models folder.
+def fetch_model(path, target, url, checksum):
+    """Publish only complete, verified downloads. Caller holds the writer lock."""
+    partial = path.with_name(f"{uuid.uuid4().hex}.partial")
+    request = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-Distributed"})
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if token and urlsplit(url).netloc == "huggingface.co":
+        request.add_header("Authorization", f"Bearer {token}")
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.build_opener(SameHostAuth).open(request, timeout=60) as response:
+            expected, size = response.headers.get("Content-Length"), 0
+            with partial.open("wb") as file:
+                while chunk := response.read(8 << 20):
+                    file.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+        if expected and size != int(expected):
+            raise SetupError(f"The download of {target} was cut short")
+        if checksum and digest.hexdigest() != checksum:
+            raise SetupError(f"{target} doesn't match its checksum")
+        os.replace(partial, path)
+    except urllib.error.HTTPError as error:
+        hint = " Check the link, or add HF_TOKEN if it's private or gated." if error.code in (401, 403, 404) else ""
+        raise SetupError(f"Couldn't download {target}: HTTP {error.code}.{hint}") from None
+    except OSError as error:
+        raise SetupError(f"Couldn't download {target}: {error.strerror or type(error).__name__}") from None
+    finally:
+        partial.unlink(missing_ok=True)
 
-    Files are stored by checksum, or by link if there is none, because a volume can serve
-    several endpoints. A file only gets its real name once it is complete and checked.
-    """
+
+def verified(path, checksum):
+    if not checksum:
+        return True
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest() == checksum
+
+
+def ensure_model(path, target, url, checksum):
+    # Waiters verify the completed file in parallel, not serially under the lock.
+    if not path.is_file():
+        with model_lock(path.parent):
+            if not path.is_file():
+                print(f"setup: Downloading {target}", flush=True)
+                fetch_model(path, target, url, checksum)
+                return
+    if verified(path, checksum):
+        print(f"setup: {target} is already downloaded", flush=True)
+        return
+    with model_lock(path.parent):
+        # A peer may already have repaired it while we waited.
+        if not path.is_file() or not verified(path, checksum):
+            print(f"setup: Replacing {target} after checksum mismatch", flush=True)
+            fetch_model(path, target, url, checksum)
+
+
+def download(target, url, checksum):
+    """Cache by checksum or source URL, then link only this endpoint's model."""
     key = checksum or "link-" + hashlib.sha256(url.encode()).hexdigest()
     path = model_store() / key / Path(target).name
-    if path.is_file():
-        print(f"setup: {target} is already downloaded", flush=True)
-    else:
-        print(f"setup: Downloading {target}", flush=True)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        partial = path.with_name(f"{uuid.uuid4().hex}.partial")
-        request = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-Distributed"})
-        token = os.environ.get("HF_TOKEN", "").strip()
-        if token and urlsplit(url).netloc == "huggingface.co":
-            request.add_header("Authorization", f"Bearer {token}")
-        digest = hashlib.sha256()
-        try:
-            with urllib.request.build_opener(SameHostAuth).open(request, timeout=60) as response:
-                expected, size = response.headers.get("Content-Length"), 0
-                with partial.open("wb") as file:
-                    while chunk := response.read(8 << 20):
-                        file.write(chunk)
-                        digest.update(chunk)
-                        size += len(chunk)
-            if expected and size != int(expected):
-                raise SetupError(f"The download of {target} was cut short")
-            if checksum and digest.hexdigest() != checksum:
-                raise SetupError(f"{target} doesn't match its checksum")
-            os.replace(partial, path)
-        except urllib.error.HTTPError as error:
-            hint = " Check the link, or add HF_TOKEN if it's private or gated." if error.code in (401, 403, 404) else ""
-            raise SetupError(f"Couldn't download {target}: HTTP {error.code}.{hint}") from None
-        except OSError as error:
-            raise SetupError(f"Couldn't download {target}: {error.strerror or type(error).__name__}") from None
-        finally:
-            partial.unlink(missing_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_model(path, target, url, checksum)
     link = COMFY / "models" / target
     link.parent.mkdir(parents=True, exist_ok=True)
     if link.is_symlink() or link.exists():
@@ -230,7 +281,7 @@ def main():
         os.execv(START, [START])
     print(f"setup: {message}", flush=True)
     import runpod
-    runpod.serverless.start({"handler": lambda job: {"error": message, "refresh_worker": True}})
+    runpod.serverless.start({"handler": lambda job: {"error": message}})
 
 
 if __name__ == "__main__":
