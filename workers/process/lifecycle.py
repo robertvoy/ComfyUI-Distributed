@@ -220,26 +220,19 @@ class ProcessLifecycle:
             else:
                 monitored_cmd = cmd
 
+            launch_options = (
+                {"creationflags": 0x08000000}  # CREATE_NO_WINDOW
+                if platform.system() == "Windows" else {"start_new_session": True}
+            )
             require_launch(worker_config)
-            if platform.system() == "Windows":
-                create_no_window = 0x08000000
-                process = subprocess.Popen(
-                    monitored_cmd,
-                    env=env,
-                    cwd=cwd,
-                    stdout=log_handle,
-                    stderr=subprocess.STDOUT,
-                    creationflags=create_no_window,
-                )
-            else:
-                process = subprocess.Popen(
-                    monitored_cmd,
-                    env=env,
-                    cwd=cwd,
-                    stdout=log_handle,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
+            process = subprocess.Popen(
+                monitored_cmd,
+                env=env,
+                cwd=cwd,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                **launch_options,
+            )
 
         worker_id = str(worker_config["id"])
         self._manager.processes[worker_id] = {

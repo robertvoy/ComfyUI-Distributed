@@ -330,6 +330,14 @@ async def download_public_artifact(url: str, max_bytes: int = MAX_OUTPUT_IMAGE_B
     """Download a signed public HTTPS artifact without provider credentials."""
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 0 < max_bytes <= MAX_OUTPUT_IMAGE_BYTES:
         raise ServerlessMediaError("Serverless image artifact exceeds the permitted size")
+    payload = await _download_public_bytes(url, max_bytes)
+    if not payload:
+        raise ServerlessMediaError("Serverless image artifact is empty")
+    return payload
+
+
+async def _download_public_bytes(url: str, max_bytes: int) -> bytes:
+    """Shared transport. Callers enforce profile-specific caps and empty-body rules."""
     current_url = _validate_artifact_url(url)
     resolver = _PublicResolver()
     connector = aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=4)
@@ -346,7 +354,6 @@ async def download_public_artifact(url: str, max_bytes: int = MAX_OUTPUT_IMAGE_B
             cookie_jar=aiohttp.DummyCookieJar(),
         ) as session:
             for redirect_count in range(MAX_REDIRECTS + 1):
-                _validate_artifact_url(current_url)
                 async with session.get(current_url, allow_redirects=False) as response:
                     if response.status in {301, 302, 303, 307, 308}:
                         location = response.headers.get("Location")
@@ -363,8 +370,6 @@ async def download_public_artifact(url: str, max_bytes: int = MAX_OUTPUT_IMAGE_B
                         if len(payload) + len(chunk) > max_bytes:
                             raise ServerlessMediaError("Serverless image artifact exceeds the permitted size")
                         payload.extend(chunk)
-                    if not payload:
-                        raise ServerlessMediaError("Serverless image artifact is empty")
                     return bytes(payload)
     except ServerlessMediaError:
         raise

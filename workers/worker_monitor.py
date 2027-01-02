@@ -12,31 +12,11 @@ import signal
 
 # Add package root to path so this script works when launched by file path.
 NODE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if NODE_ROOT not in sys.path:
-    sys.path.insert(0, NODE_ROOT)
+sys.path.insert(0, NODE_ROOT)
 
-try:
-    from utils.process import is_process_alive, terminate_process
-    from utils.constants import WORKER_CHECK_INTERVAL, PROCESS_TERMINATION_TIMEOUT
-except ImportError:
-    # Fallback if running from different context
-    def is_process_alive(pid):
-        """Check if a process with given PID is still alive."""
-        try:
-            if platform.system() == "Windows":
-                # Windows: use tasklist
-                result = subprocess.run(['tasklist', '/FI', f'PID eq {pid}'], 
-                                      capture_output=True, text=True)
-                return str(pid) in result.stdout
-            else:
-                # Unix: send signal 0
-                os.kill(pid, 0)
-                return True
-        except (OSError, subprocess.SubprocessError):
-            return False
-    
-    WORKER_CHECK_INTERVAL = 2.0
-    PROCESS_TERMINATION_TIMEOUT = 5.0
+from utils.process import is_process_alive, terminate_process
+from utils.constants import WORKER_CHECK_INTERVAL, PROCESS_TERMINATION_TIMEOUT
+
 
 def monitor_and_run(master_pid, command):
     """Run command and monitor master process."""
@@ -67,18 +47,8 @@ def monitor_and_run(master_pid, command):
             print("\n[Distributed] Terminating worker...")
         
         if worker_process.poll() is None:  # Still running
-            try:
-                terminate_process(worker_process, timeout=PROCESS_TERMINATION_TIMEOUT)
-            except NameError:
-                # Fallback if terminate_process wasn't imported
-                worker_process.terminate()
-                try:
-                    worker_process.wait(timeout=PROCESS_TERMINATION_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    print("[Distributed] Worker didn't terminate gracefully, forcing kill...")
-                    worker_process.kill()
-                    worker_process.wait()
-        
+            terminate_process(worker_process, timeout=PROCESS_TERMINATION_TIMEOUT)
+
         print("[Distributed] Worker terminated.")
         sys.exit(0)
     

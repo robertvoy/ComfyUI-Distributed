@@ -1,14 +1,8 @@
 """Explicit media-v1 preflight and atomic, lossless result materialization."""
-from urllib.parse import urljoin
-
-import aiohttp
 
 from ...serverless_bridge import contract
 from ...serverless_bridge.contract import MAX_ARTIFACT_BYTES, PROFILE, validate_bindings
-from .serverless_media import (
-    MAX_REDIRECTS, _CHUNK_SIZE, _DOWNLOAD_TIMEOUT_SECONDS,
-    _PublicResolver, _validate_artifact_url,
-)
+from .serverless_media import _download_public_bytes, _validate_artifact_url
 
 
 def validate_prepared_job(prepared):
@@ -36,31 +30,11 @@ async def download_public_artifact(url, *, max_bytes=MAX_ARTIFACT_BYTES):
     if type(max_bytes) is not int or not 0 <= max_bytes <= MAX_ARTIFACT_BYTES:
         raise ValueError("Media artifact exceeds the permitted size")
     current_url = _validate_artifact_url(url)
-    connector = aiohttp.TCPConnector(resolver=_PublicResolver(), use_dns_cache=False, limit=4)
-    timeout = aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECONDS, connect=10, sock_read=15)
     try:
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False,
-                                         cookie_jar=aiohttp.DummyCookieJar()) as session:
-            for redirect_count in range(MAX_REDIRECTS + 1):
-                async with session.get(current_url, allow_redirects=False) as response:
-                    if response.status in {301, 302, 303, 307, 308}:
-                        location = response.headers.get("Location")
-                        if not location or redirect_count >= MAX_REDIRECTS:
-                            raise ValueError("Media artifact redirect is invalid")
-                        current_url = _validate_artifact_url(urljoin(current_url, location))
-                        continue
-                    if response.status != 200:
-                        raise ValueError("Media artifact download failed")
-                    payload = bytearray()
-                    async for chunk in response.content.iter_chunked(_CHUNK_SIZE):
-                        if not isinstance(chunk, bytes) or len(payload) + len(chunk) > max_bytes:
-                            raise ValueError("Media artifact exceeds the permitted size")
-                        payload.extend(chunk)
-                    return bytes(payload)
+        return await _download_public_bytes(current_url, max_bytes)
     except Exception:
         # Signed URLs and transport exception details must not reach the ledger.
         raise ValueError("Media artifact download failed or exceeded its byte limit") from None
-    raise ValueError("Media artifact download failed")
 
 
 async def collect_typed_results(output, media, manifest, *, download=None):
